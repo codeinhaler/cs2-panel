@@ -155,6 +155,16 @@ export const CATALOG: CatalogEntry[] = [
       }),
     },
   },
+  {
+    id: "openprefireprac",
+    name: "OpenPrefirePrac",
+    description:
+      "Prefire practice with bots on Inferno, Ancient, Mirage, Overpass, Anubis, Dust2, Nuke, Vertigo and Train: type !prefire in chat and pick a route. Used by the matchmaking site's Practice.",
+    homepage: "https://github.com/lengran/OpenPrefirePrac",
+    source: { type: "github", repo: "lengran/OpenPrefirePrac" },
+    requires: ["counterstrikesharp"],
+    looseDir: "plugins/OpenPrefirePrac",
+  },
 ];
 
 export function catalogEntry(id: string): CatalogEntry | undefined {

@@ -34,7 +34,7 @@ namespace Cs2PanelBridge;
 public partial class Cs2PanelBridge : BasePlugin
 {
     public override string ModuleName => "CS2 Panel Bridge";
-    public override string ModuleVersion => "1.12.1";
+    public override string ModuleVersion => "1.13.0";
     public override string ModuleAuthor => "cs2-panel";
     public override string ModuleDescription => "Enforces cs2-panel bans, locks matchmaking matches and reports players to the panel.";
 
@@ -74,6 +74,12 @@ public partial class Cs2PanelBridge : BasePlugin
     private bool _countdown;
     /// <summary>A casual server: no match, but each newcomer goes on the smaller team.</summary>
     private bool _casual;
+    /// <summary>
+    /// A practice session from the matchmaking site (prefire, aim maps): only its password and config,
+    /// put back after every map load. No team lock, warmup hold, bots or scoreboard: the practice map
+    /// or plugin runs the show.
+    /// </summary>
+    private MatchFile? _practice;
     /// <summary>Counts map loads, so the panel can tell when its map change has happened.</summary>
     private int _mapLoads;
     /// <summary>Server.CurrentTime when the match ended, so the panel can time the kick from the real end.</summary>
@@ -104,11 +110,13 @@ public partial class Cs2PanelBridge : BasePlugin
                 HoldWarmup();
                 ApplyCasual();
                 ApplyMatchSettings();
+                ApplyPractice(true);
                 CycleOnMapStart();
             });
         });
         // And keep them, in case a config or an admin changes them during the match.
         AddTimer(5.0f, ApplyMatchSettings, TimerFlags.REPEAT);
+        AddTimer(5.0f, () => ApplyPractice(false), TimerFlags.REPEAT);
         RegisterEventHandler<EventPlayerConnectFull>(OnPlayerConnectFull);
         RegisterEventHandler<EventPlayerTeam>(OnPlayerTeam);
         RegisterEventHandler<EventCsWinPanelMatch>(OnMatchOver);
@@ -189,14 +197,16 @@ public partial class Cs2PanelBridge : BasePlugin
         // The server is open again: let warmup run out normally.
         if (hadMatch && _match == null) Server.ExecuteCommand("mp_warmup_pausetimer 0");
         ApplyCasual();
-        command.ReplyToCommand(_match == null ? "cs2panel: no match, server open" : $"cs2panel: match {_match.MatchId} loaded, {_matchPlayers.Count} players");
+        ApplyPractice(true);
+        command.ReplyToCommand(_practice != null ? $"cs2panel: practice {_practice.MatchId} loaded"
+            : _match == null ? "cs2panel: no match, server open" : $"cs2panel: match {_match.MatchId} loaded, {_matchPlayers.Count} players");
     }
 
     [ConsoleCommand("cs2panel_match_status", "Reports the cs2-panel match for the panel")]
     [CommandHelper(whoCanExecute: CommandUsage.SERVER_ONLY)]
     public void OnMatchStatus(CCSPlayerController? caller, CommandInfo command)
     {
-        var phase = _match == null ? "none" : _matchOver ? "over" : IsWarmup() ? "warmup" : "live";
+        var phase = _practice != null ? "practice" : _match == null ? "none" : _matchOver ? "over" : IsWarmup() ? "warmup" : "live";
         var sideA = SideOf("a");
         int scoreA = 0, scoreB = 0;
         try
@@ -214,7 +224,7 @@ public partial class Cs2PanelBridge : BasePlugin
         {
             Logger.LogWarning(e, "cs2panel: could not read team scores");
         }
-        var status = new MatchStatus(_match != null, _match?.MatchId ?? "", phase, MatchPlayersOnline().Count(), _matchPlayers.Count, scoreA, scoreB, _mapLoads, Server.MapName, _matchOver ? Math.Round(Server.CurrentTime - _matchOverAt, 1) : 0,
+        var status = new MatchStatus(_match != null || _practice != null, _match?.MatchId ?? _practice?.MatchId ?? "", phase, MatchPlayersOnline().Count(), _matchPlayers.Count, scoreA, scoreB, _mapLoads, Server.MapName, _matchOver ? Math.Round(Server.CurrentTime - _matchOverAt, 1) : 0,
             // For the panel's check after a match: is everyone gone, and is the server's own password back?
             Utilities.GetPlayers().Count(p => p is { IsValid: true, IsBot: false, IsHLTV: false } && (int)p.Connected == 0), // 0 = fully connected
             ConVar.Find("sv_password")?.StringValue ?? "",
@@ -229,7 +239,8 @@ public partial class Cs2PanelBridge : BasePlugin
             var file = File.Exists(MatchFilePath) ? JsonSerializer.Deserialize<MatchFile>(File.ReadAllText(MatchFilePath), Json) : null;
             var previous = _match?.MatchId;
             _casual = file is { Active: false, Casual: true };
-            if (file is not { Active: true } || file.Players.Count == 0)
+            _practice = file is { Active: true, Practice: true } ? file : null;
+            if (file is not { Active: true } || file.Practice || file.Players.Count == 0)
             {
                 _match = null;
                 _matchPlayers = new();
@@ -268,6 +279,15 @@ public partial class Cs2PanelBridge : BasePlugin
             if (!_matchPlayers.ContainsKey(player.SteamID)) KickOutsider(player);
             else Place(player);
         }
+    }
+
+    /// <summary>A practice session's password (always) and its config (after a map load or when it's loaded).</summary>
+    private void ApplyPractice(bool withConfig)
+    {
+        if (_practice == null) return;
+        if (_practice.Password != null) Server.ExecuteCommand($"sv_password \"{Clean(_practice.Password)}\"");
+        if (withConfig && !string.IsNullOrEmpty(_practice.Exec) && System.Text.RegularExpressions.Regex.IsMatch(_practice.Exec, @"^[A-Za-z0-9_\-]+\.cfg$"))
+            Server.ExecuteCommand($"exec {_practice.Exec}");
     }
 
     /// <summary>Runs the config the panel wrote for this match's lobby (a plain file name under cfg/).</summary>
@@ -440,10 +460,11 @@ public partial class Cs2PanelBridge : BasePlugin
     private HookResult OnPlayerSpawn(EventPlayerSpawn @event, GameEventInfo info)
     {
         var player = @event.Userid;
-        if ((_match != null || _casual) && player is { IsValid: true, IsBot: false })
+        if ((_match != null || _casual || _practice != null) && player is { IsValid: true, IsBot: false })
         {
             AddTimer(0.5f, () => FixNoclip(player));
-            SlayOnceInWarmup(player);
+            // Not in practice: the practice plugin or map decides who spawns where.
+            if (_practice == null) SlayOnceInWarmup(player);
         }
         if (!KeepWeapons || player is not { IsValid: true, IsBot: false }) return HookResult.Continue;
         var id = player.SteamID;
@@ -880,6 +901,8 @@ public class MatchFile
     public bool Active { get; set; }
     /// <summary>No match; a casual server where newcomers are put on the smaller team.</summary>
     public bool Casual { get; set; }
+    /// <summary>A practice session, not a match: only Password and Exec count.</summary>
+    public bool Practice { get; set; }
     public string MatchId { get; set; } = "";
     /// <summary>The match's password; put back after every map load.</summary>
     public string? Password { get; set; }

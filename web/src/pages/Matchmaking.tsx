@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { DiscordBotPanel } from "./DiscordBot";
-import { api, type MatchmakingInfo, type MatchmakingSettings, type MapImagesInfo, type MmRating, type MmScoreRow } from "../api";
+import { PREFIRE_MAPS, api, type MatchmakingInfo, type MatchmakingSettings, type MapImagesInfo, type MmPractice, type MmRating, type MmScoreRow } from "../api";
 import { useAction, useApp, usePolling } from "../app-context";
 import { formatDateTime } from "../format";
 import { LookSettings } from "./MatchmakingLook";
@@ -29,6 +29,7 @@ const TABS = [
   { key: "lobbies", label: "Lobbies" },
   { key: "discord", label: "Discord" },
   { key: "casual", label: "Casual" },
+  { key: "practice", label: "Practice" },
   { key: "site", label: "Site" },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];
@@ -198,6 +199,7 @@ export function MatchmakingPage() {
         <>
           <SiteStatus info={data} pageUrl={pageUrl} />
           <LiveSection info={data} moderate={moderate} refresh={refresh} />
+          <PracticeSessions info={data} moderate={moderate} refresh={refresh} />
           <HistorySection info={data} />
         </>
       )}
@@ -401,6 +403,8 @@ export function MatchmakingPage() {
             </div>
           </div>
         )}
+
+        {tab === "practice" && <PracticeSettings info={data} value={form.practice} manage={manage} onChange={(p) => set("practice", p)} />}
 
         {tab === "lobbies" && (
           <div className="panel">
@@ -895,6 +899,189 @@ function RatingText({ r }: { r: MmRating }) {
     <span title={r.note ?? undefined}>
       <b>{r.value === null ? "—" : r.value.toLocaleString("en")}</b> <span className="hint">{r.pending ? "asking Leetify…" : SOURCE[r.source]}</span>
     </span>
+  );
+}
+
+const PREFIRE_LABEL = (m: string) => {
+  const bare = m.replace(/^de_/, "");
+  return bare.charAt(0).toUpperCase() + bare.slice(1);
+};
+
+function PracticeSettings({ info, value, manage, onChange }: { info: MatchmakingInfo; value: MmPractice; manage: boolean; onChange: (v: MmPractice) => void }) {
+  const [ws, setWs] = useState("");
+  const set = <K extends keyof MmPractice>(k: K, v: MmPractice[K]) => onChange({ ...value, [k]: v });
+  const picked = info.servers.filter((s) => value.serverIds.includes(s.id));
+  const noPrefire = value.prefire.length > 0 && picked.length > 0 && !picked.some((s) => s.hasPrefire);
+  const addWorkshop = () => {
+    const id = /(\d{3,20})/.exec(ws)?.[1];
+    if (!id || value.workshop.some((w) => w.id === id)) return;
+    set("workshop", [...value.workshop, { id, title: "" }]);
+    setWs("");
+  };
+  return (
+    <div className="panel">
+      <h2 style={{ marginBottom: 6 }}>Practice</h2>
+      <p className="hint" style={{ marginTop: 0 }}>
+        Signed-in players pick a practice on the site and get a free server from the ones ticked below, password-locked to the site's players. Someone already
+        practising the same thing? They join that server instead. It's emptied and given back when nobody has been on it for a while. The servers are shared
+        with the lobbies: whichever is free.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={value.enabled} onChange={(e) => set("enabled", e.target.checked)} disabled={!manage} />
+        <span>Show practice on the site</span>
+      </label>
+      <div className="form-grid" style={{ marginTop: 12 }}>
+        <label className="field">
+          <span>Name on the site</span>
+          <input value={value.name} onChange={(e) => set("name", e.target.value)} maxLength={40} disabled={!manage} />
+        </label>
+        <label className="field">
+          <span>Close after nobody has been on it for (minutes)</span>
+          <input type="number" min={2} max={60} value={value.idleMinutes} onChange={(e) => set("idleMinutes", Number(e.target.value))} disabled={!manage} />
+        </label>
+      </div>
+
+      <h3 style={{ margin: "18px 0 6px" }}>Servers</h3>
+      <div className="exec-list">
+        {info.servers
+          .filter((s) => !info.settings.casual.serverIds.includes(s.id))
+          .map((s) => (
+            <label key={s.id} className="check">
+              <input
+                type="checkbox"
+                checked={value.serverIds.includes(s.id)}
+                onChange={(e) => set("serverIds", e.target.checked ? [...value.serverIds, s.id] : value.serverIds.filter((x) => x !== s.id))}
+                disabled={!manage}
+              />
+              <span>
+                <Link to={`/servers/${s.id}`}>{s.name}</Link> <span className="hint">port {s.port}</span>
+                {value.serverIds.includes(s.id) && !s.hasBridge && <span className="hint"> · needs CounterStrikeSharp (with CS2 Panel Bridge)</span>}
+                {value.serverIds.includes(s.id) && s.hasBridge && !s.hasPrefire && value.prefire.length > 0 && (
+                  <span className="hint"> · no OpenPrefirePrac: Aim Botz and Workshop maps only</span>
+                )}
+              </span>
+            </label>
+          ))}
+      </div>
+      {noPrefire && (
+        <p className="notice warn" style={{ marginTop: 10 }}>
+          None of these servers has OpenPrefirePrac, so prefire won't start. Install it on a server's Plugins tab.
+        </p>
+      )}
+
+      <h3 style={{ margin: "18px 0 6px" }}>Prefire routes</h3>
+      <p className="hint" style={{ marginTop: 0 }}>
+        OpenPrefirePrac (install it on the servers' Plugins tab): bots wait where enemies usually hold, and the player clears the route. Players type !prefire
+        in chat to pick one. For more than 5 bots on a team, add <code>-maxplayers_override 64</code> to the server's extra launch arguments.
+      </p>
+      <div className="exec-list">
+        {PREFIRE_MAPS.map((m) => (
+          <label key={m} className="check">
+            <input
+              type="checkbox"
+              checked={value.prefire.includes(m)}
+              onChange={(e) =>
+                set("prefire", e.target.checked ? PREFIRE_MAPS.filter((x) => x === m || value.prefire.includes(x)) : value.prefire.filter((x) => x !== m))
+              }
+              disabled={!manage}
+            />
+            <span>{PREFIRE_LABEL(m)}</span>
+          </label>
+        ))}
+      </div>
+
+      <h3 style={{ margin: "18px 0 6px" }}>Aim and other Workshop maps</h3>
+      <label className="check">
+        <input type="checkbox" checked={value.aimBotz} onChange={(e) => set("aimBotz", e.target.checked)} disabled={!manage} />
+        <span>
+          Aim Botz <span className="hint">Workshop 243702660</span>
+        </span>
+      </label>
+      {value.workshop.map((w) => (
+        <div key={w.id} className="row-actions" style={{ marginTop: 6 }}>
+          <span>
+            {w.title || `Workshop map ${w.id}`} <span className="hint">{w.id}</span>
+          </span>
+          {manage && (
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() =>
+                set(
+                  "workshop",
+                  value.workshop.filter((x) => x.id !== w.id),
+                )
+              }
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      ))}
+      {manage && (
+        <div className="row-actions" style={{ marginTop: 8, flexWrap: "wrap" }}>
+          <input value={ws} onChange={(e) => setWs(e.target.value)} placeholder="Workshop link or ID" style={{ maxWidth: 300 }} spellCheck={false} />
+          <button type="button" className="btn small" onClick={addWorkshop} disabled={!/\d{3,20}/.test(ws)}>
+            Add Workshop map
+          </button>
+          <span className="hint">Its name comes from Steam when you save.</span>
+        </div>
+      )}
+      <label className="field" style={{ marginTop: 14 }}>
+        <span>Config for Workshop practice maps</span>
+        <textarea rows={10} value={value.config} onChange={(e) => set("config", e.target.value)} disabled={!manage} spellCheck={false} className="mono" />
+        <small>Run after the map loads (the map is started in Casual). Prefire sets itself up and doesn't use it.</small>
+      </label>
+    </div>
+  );
+}
+
+function PracticeSessions({ info, moderate, refresh }: { info: MatchmakingInfo; moderate: boolean; refresh: () => Promise<void> }) {
+  const { run, busy } = useAction();
+  const list = info.practiceSessions ?? [];
+  if (!info.settings.practice?.enabled && list.length === 0) return null;
+  const end = async (id: number) => {
+    if (!window.confirm("End this practice? Everyone on it is sent back to the site.")) return;
+    if (await run(() => api.mmEndPractice(id), "Practice ended.")) void refresh();
+  };
+  return (
+    <div className="panel">
+      <h2 style={{ marginBottom: 10 }}>
+        Practice <span className="hint">({list.length})</span>
+      </h2>
+      {list.length === 0 ? (
+        <p className="hint">Nobody is practising.</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Practice</th>
+              <th>Server</th>
+              <th>Started by</th>
+              <th>Status</th>
+              {moderate && <th />}
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((p) => (
+              <tr key={p.id}>
+                <td>{p.title}</td>
+                <td>{p.serverName}</td>
+                <td>{p.startedBy}</td>
+                <td>{p.phase === "ready" ? `${p.people} on it` : p.status}</td>
+                {moderate && (
+                  <td>
+                    <button className="btn small danger" disabled={busy} onClick={() => void end(p.id)}>
+                      End
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 

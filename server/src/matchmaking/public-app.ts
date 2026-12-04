@@ -236,7 +236,23 @@ export async function buildPublicApp(d: PublicDeps): Promise<FastifyInstance> {
     };
     // Players don't need the error details of a failed cleanup; the panel shows them.
     const serverStates = s.serverStates.map((x) => (x.state === "cleanup-failed" ? { ...x, state: "freeing", label: "Being emptied after a match" } : x));
-    return { ...s, serverStates, casual, matches: s.matches.map((m) => withJoin(req, m)) };
+    const practice = {
+      ...s.practice,
+      sessions: s.practice.sessions.map(({ join, ...rest }) => {
+        if (!join) return { ...rest, joinInfo: null };
+        const address = `${host}:${join.port}`;
+        return {
+          ...rest,
+          joinInfo: {
+            address,
+            password: join.password,
+            steamUrl: `steam://connect/${address}/${join.password}`,
+            console: `connect ${address}; password ${join.password}`,
+          },
+        };
+      }),
+    };
+    return { ...s, serverStates, casual, practice, matches: s.matches.map((m) => withJoin(req, m)) };
   });
 
   // ------------------------------------------------------------- lobby
@@ -279,6 +295,17 @@ export async function buildPublicApp(d: PublicDeps): Promise<FastifyInstance> {
   app.put("/api/me/rating", async (req) => {
     const { rating } = z.object({ rating: z.number().int().nullable() }).parse(req.body ?? {});
     mm.setSelfRating(requirePlayer(req), rating);
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------- practice
+
+  app.post("/api/practice", async (req) => {
+    const { option } = z.object({ option: z.string().min(1).max(80) }).parse(req.body ?? {});
+    return { id: await mm.startPractice(requirePlayer(req), option) };
+  });
+  app.post("/api/practice/:id/end", async (req) => {
+    await mm.stopPractice(requirePlayer(req), idParam.parse(req.params).id);
     return { ok: true };
   });
 

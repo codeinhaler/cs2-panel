@@ -243,6 +243,29 @@ const SECTIONS: Section[] = [
     items: [{ term: "Name", text: "What the casual card is called on the site (default Casual)." }],
   },
   {
+    id: "mm-practice",
+    title: "Matchmaking: Practice",
+    where: "Matchmaking → Practice tab",
+    intro:
+      "Practice servers players start from the site when signed in: prefire routes, Aim Botz and other Workshop practice maps. A player picks one and gets a free server from the ticked ones, password-locked to the site's players; anyone picking the same practice joins that server. It's emptied and given back like after a match when nobody has been on it for a while. Running practice shows on the Overview tab, where you can end it.",
+    items: [
+      { term: "Show practice on the site", text: "Adds a Practice tile next to the lobbies (Classic) or a Practice card (Status board)." },
+      {
+        term: "Servers",
+        text: "Which servers practice may use. They're shared with the lobbies: whichever is free (a server running practice isn't free for a match, and the other way round). Casual servers can't be used.",
+      },
+      {
+        term: "Prefire routes",
+        text: "Needs the OpenPrefirePrac plugin on the server (Plugins tab → Install). The server loads the map in Competitive; players type !prefire in chat and pick a route, and bots wait where enemies usually hold. Prefire only goes to servers that have the plugin. For more than 5 bots on a team, add -maxplayers_override 64 to the server's extra launch arguments.",
+      },
+      {
+        term: "Aim and other Workshop maps",
+        text: "Aim Botz (Workshop 243702660) plus any Workshop maps you add (names come from Steam when you save). They load in Casual, then the practice config runs: by default no rounds to win, respawn, buy anywhere, full money.",
+      },
+      { term: "Close after", text: "A practice ends when nobody has been on its server this many minutes (default 10). The player who started it can also end it on the site." },
+    ],
+  },
+  {
     id: "mm-site",
     title: "Matchmaking: Site",
     where: "Matchmaking → Site tab",

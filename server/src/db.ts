@@ -325,6 +325,18 @@ const MIGRATIONS: string[] = [
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  /* 19: practice sessions from the matchmaking site (prefire, aim maps) */ `
+  CREATE TABLE mm_practice (
+    id         INTEGER PRIMARY KEY,
+    server_id  INTEGER NOT NULL,
+    option     TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    started_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    ended_at   TEXT,
+    note       TEXT
+  );
+  `,
 ];
 
 export function openDb(file: string): Db {

@@ -68,6 +68,10 @@ function describe(e: AuditEntry): string {
       return d.enabled ? `set nightly backups at ${str("time")}, keeping ${str("keep")}` : "turned off nightly backups";
     case "backup.failed":
       return `couldn't back up ${str("what")}: ${str("error")}`;
+    case "matchmaking.practice.started":
+      return `${str("name") || str("steamId")} started practice: ${str("practice")}`;
+    case "matchmaking.practice.ended":
+      return `practice ended: ${str("practice")} (${str("reason")})`;
     case "matchmaking.settings":
       return d.enabled ? `changed the matchmaking settings (site open on port ${str("port")})` : "changed the matchmaking settings (site closed)";
     case "matchmaking.rating":

@@ -162,7 +162,30 @@ export interface State {
   freeServers: number;
   serverStates: { name: string; state: string; label: string }[];
   matchServers: number;
+  practice?: Practice;
   now: number;
+}
+
+export interface PracticeSession {
+  id: number;
+  option: string;
+  title: string;
+  map: string;
+  hint: string;
+  phase: "starting" | "ready" | "ended";
+  status: string;
+  people: number;
+  mine: boolean;
+  joinInfo: { address: string; password: string; steamUrl: string; console: string } | null;
+}
+
+export interface Practice {
+  enabled: boolean;
+  name: string;
+  options: { key: string; kind: "prefire" | "workshop"; title: string; map: string; hint: string }[];
+  sessions: PracticeSession[];
+  freeServers: number;
+  servers: number;
 }
 
 /** In development the page is served by Vite, which forwards /mm-api to the public site's port. */
@@ -200,6 +223,8 @@ export const play = {
   logout: () => request<{ ok: true }>("POST", "/auth/logout", {}),
   join: (mode: Mode) => request<{ ok: true }>("POST", "/lobby/join", { mode }),
   leave: () => request<{ ok: true }>("POST", "/lobby/leave", {}),
+  startPractice: (option: string) => request<{ id: number }>("POST", "/practice", { option }),
+  endPractice: (id: number) => request<{ ok: true }>("POST", `/practice/${id}/end`, {}),
   ready: (ready: boolean) => request<{ ok: true }>("POST", "/lobby/ready", { ready }),
   setRating: (rating: number | null) => request<{ ok: true }>("PUT", "/me/rating", { rating }),
   makeTeams: () => request<{ ok: true }>("POST", "/teams", {}),

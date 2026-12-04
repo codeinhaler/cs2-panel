@@ -543,6 +543,18 @@ export class ApiError extends Error {
 
 // ------------------------------------------------------------- matchmaking
 
+export const PREFIRE_MAPS = ["de_inferno", "de_ancient", "de_mirage", "de_overpass", "de_anubis", "de_dust2", "de_nuke", "de_vertigo", "de_train"] as const;
+export interface MmPractice {
+  enabled: boolean;
+  name: string;
+  serverIds: number[];
+  prefire: string[];
+  aimBotz: boolean;
+  workshop: { id: string; title: string }[];
+  config: string;
+  idleMinutes: number;
+}
+
 export interface MatchmakingSettings {
   enabled: boolean;
   port: number;
@@ -559,6 +571,7 @@ export interface MatchmakingSettings {
   gameAddress: string;
   vetoSeconds: number;
   testMode: boolean;
+  practice: MmPractice;
   /** Discord: one voice-channel link per team on each match server (keyed by server ID), plus an invite link. */
   discord: {
     invite: string;
@@ -636,7 +649,18 @@ export interface MatchmakingInfo {
   leetifyKeyHint: string | null;
   site: { listening: boolean; port: number | null; https?: boolean; error: string | null };
   httpsDomain: string | null;
-  servers: { id: number; name: string; port: number; inPool: boolean; hasBridge: boolean }[];
+  servers: { id: number; name: string; port: number; inPool: boolean; hasBridge: boolean; hasPrefire?: boolean }[];
+  practiceSessions?: {
+    id: number;
+    serverId: number;
+    serverName: string;
+    title: string;
+    phase: string;
+    status: string;
+    people: number;
+    startedBy: string;
+    startedAt: number;
+  }[];
   maps: string[];
   state: {
     lobby: (MmMember & { status: "ready" | "away" | "in-match"; leetifyUrl: string; mode: "competitive" | "wingman" | "duel" | "fixed5" | "fixed2" })[];
@@ -794,6 +818,7 @@ export const api = {
   refreshMapImages: () => request<MapImagesInfo & { found: { maps: number; sides: number } }>("POST", "/api/matchmaking/map-images/refresh", {}),
   mmRemoveImage: (kind: "icon" | "banner") => request<{ images: MatchmakingInfo["images"] }>("DELETE", `/api/matchmaking/images/${kind}`),
   mmCancel: (id: number) => request<{ ok: true }>("POST", `/api/matchmaking/matches/${id}/cancel`, {}),
+  mmEndPractice: (id: number) => request<{ ok: true }>("POST", `/api/matchmaking/practice/${id}/end`, {}),
   backups: () => request<{ backups: BackupInfo[]; settings: BackupSettings; totalBytes: number }>("GET", "/api/backups"),
   backupServer: (id: number) => request<{ backup: BackupInfo }>("POST", `/api/servers/${id}/backups`, {}),
   backupPanel: () => request<{ backup: BackupInfo }>("POST", "/api/backups/panel", {}),

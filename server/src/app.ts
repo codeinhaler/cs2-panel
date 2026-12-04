@@ -50,7 +50,7 @@ import { queryInfo, type A2sInfo } from "./game/a2s.js";
 import { DiscordNotifier, EVENT_GROUPS, type EventGroup } from "./notify/discord.js";
 import { BackupService } from "./backups/service.js";
 import { MmPlayerStore } from "./matchmaking/players.js";
-import { MODES, Matchmaking } from "./matchmaking/service.js";
+import { MODES, Matchmaking, PREFIRE_PLUGIN } from "./matchmaking/service.js";
 import { PublicSite, buildPublicApp } from "./matchmaking/public-app.js";
 import { LAYOUTS, SiteImages, THEMES, type ImageKind } from "./matchmaking/look.js";
 import { MapImages, imageKey } from "./matchmaking/map-images.js";
@@ -244,6 +244,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     servers,
     hasBridge: (id) => bans.hasBridge(id),
     pluginBusy: (id) => plugins.isBusy(id),
+    hasPlugin: (id, pluginId) => plugins.installedIds(id).includes(pluginId),
     files,
     host,
     rcon,
@@ -1506,7 +1507,14 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       settings: config,
       leetifyKeyHint: matchmaking.leetifyKeyHint(),
       site: publicSite.status(),
-      servers: servers.listRecords().map((s) => ({ id: s.id, name: s.name, port: s.port, inPool: pool.has(s.id), hasBridge: bans.hasBridge(s.id) })),
+      servers: servers.listRecords().map((s) => ({
+        id: s.id,
+        name: s.name,
+        port: s.port,
+        inPool: pool.has(s.id),
+        hasBridge: bans.hasBridge(s.id),
+        hasPrefire: plugins.installedIds(s.id).includes(PREFIRE_PLUGIN),
+      })),
       maps: await mapMenus.installedMaps(),
       state: matchmaking.state(null),
       history: matchmaking.history(),
@@ -1515,6 +1523,8 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       themes: THEMES,
       layouts: LAYOUTS,
       images: matchmaking.imageUrls(),
+      practiceSessions: matchmaking.practiceSessions(),
+      practiceOptions: matchmaking.practiceOptions(),
     };
   });
 
@@ -1612,6 +1622,12 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     const user = requirePerm(req, "players.moderate");
     const { steamId } = z.object({ steamId: z.string() }).parse(req.params);
     matchmaking.kick(steamId, user.id);
+    return { ok: true };
+  });
+
+  app.post("/api/matchmaking/practice/:id/end", async (req) => {
+    const user = requirePerm(req, "players.moderate");
+    await matchmaking.stopPractice(null, idParam.parse(req.params).id, user.id);
     return { ok: true };
   });
 

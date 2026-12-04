@@ -622,6 +622,28 @@
   border-color: #4752c4;
   color: #fff;
 }
+.play-lobby.practice {
+  border-top-color: var(--ok, var(--accent));
+}
+.play-lobby.practice.on {
+  border-color: var(--ok, var(--accent));
+  box-shadow: 0 0 0 1px var(--ok, var(--accent));
+}
+.play-practice-group {
+  margin-top: 12px;
+}
+.play-practice-group h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+.play-practice-group .hint {
+  margin: 0 0 8px;
+}
+.play-practice-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .play-lobby.casual {
   border-top-color: var(--run);
 }

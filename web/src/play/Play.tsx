@@ -30,6 +30,7 @@ export function Play() {
   const [busy, setBusy] = useState(false);
   /** Signed in and not in a lobby: the casual card shows once picked from the lobby choices. */
   const [casualOpen, setCasualOpen] = useState(false);
+  const [practiceOpen, setPracticeOpen] = useState(false);
   const [lang, setLangState] = useState<Lang | null>(() => savedLang());
   // The server's clock minus ours, so countdowns are right even if the phone's clock isn't.
   const skew = useRef(0);
@@ -189,9 +190,20 @@ export function Play() {
                   (me.inLobby ? (
                     <LobbyCard state={state} busy={busy} act={act} />
                   ) : (
-                    <LobbyPicker state={state} busy={busy} act={act} casualOpen={casualOpen} onCasual={() => setCasualOpen((v) => !v)} />
+                    <LobbyPicker
+                      state={state}
+                      busy={busy}
+                      act={act}
+                      casualOpen={casualOpen}
+                      onCasual={() => setCasualOpen((v) => !v)}
+                      practiceOpen={practiceOpen || !!state.practice?.sessions.some((p) => p.mine)}
+                      onPractice={() => setPracticeOpen((v) => !v)}
+                    />
                   ))}
                 {!me.inLobby && !myMatch && casualOpen && state.casual.servers.length > 0 && <CasualCard state={state} />}
+                {!me.inLobby && !myMatch && (practiceOpen || state.practice?.sessions.some((p) => p.mine)) && state.practice?.enabled && (
+                  <PracticeCard practice={state.practice} signedIn busy={busy} act={act} />
+                )}
                 <RatingCard state={state} busy={busy} act={act} />
                 <DiscordCard />
               </>
@@ -359,6 +371,7 @@ function BoardHome({
           </section>
         )}
         {state.casual.servers.length > 0 && me && !me.inLobby && !myMatch && <CasualCard state={state} />}
+        {state.practice?.enabled && !me?.inLobby && !myMatch && <PracticeCard practice={state.practice} signedIn={!!me} busy={busy} act={act} />}
         {!me?.inLobby && <RecentMatches signedIn={!!me} />}
       </div>
     </div>
@@ -537,7 +550,23 @@ function tier(v: number | null): string {
 // ------------------------------------------------------------- lobby
 
 /** First thing after signing in: which lobby to wait in. */
-function LobbyPicker({ state, busy, act, casualOpen, onCasual }: { state: State; busy: boolean; act: Act; casualOpen: boolean; onCasual: () => void }) {
+function LobbyPicker({
+  state,
+  busy,
+  act,
+  casualOpen,
+  onCasual,
+  practiceOpen,
+  onPractice,
+}: {
+  state: State;
+  busy: boolean;
+  act: Act;
+  casualOpen: boolean;
+  onCasual: () => void;
+  practiceOpen: boolean;
+  onPractice: () => void;
+}) {
   return (
     <section className="panel">
       <h2 style={{ marginBottom: 12 }}>Pick a lobby</h2>
@@ -558,6 +587,17 @@ function LobbyPicker({ state, busy, act, casualOpen, onCasual }: { state: State;
               <span className="play-lobby-name">{state.casual.name}</span>
               <span className="hint">Join any time, no teams made</span>
               <span className="hint">{state.casual.servers.reduce((n, s) => n + (s.online ? s.players : 0), 0)} playing now</span>
+            </button>
+          )}
+          {state.practice?.enabled && (
+            <button className={`play-lobby practice ${practiceOpen ? "on" : ""}`} onClick={onPractice} aria-expanded={practiceOpen}>
+              <span className="play-lobby-name">{state.practice.name}</span>
+              <span className="hint">Warm up alone or with friends: prefire routes, aim maps</span>
+              <span className="hint">
+                {state.practice.sessions.filter((p) => p.phase !== "ended").length === 0
+                  ? "Nobody practising now"
+                  : `${state.practice.sessions.reduce((n, p) => n + p.people, 0)} practising now`}
+              </span>
             </button>
           )}
         </div>
@@ -1324,6 +1364,95 @@ function CopyLine({ label, text }: { label: string; text: string }) {
         </button>
       </div>
     </div>
+  );
+}
+
+// ------------------------------------------------------------- practice
+
+function PracticeCard({ practice, signedIn, busy, act }: { practice: NonNullable<State["practice"]>; signedIn: boolean; busy: boolean; act: Act }) {
+  const running = practice.sessions.filter((p) => p.phase !== "ended");
+  const ended = practice.sessions.find((p) => p.phase === "ended" && p.mine);
+  const busyKeys = new Set(running.map((p) => p.option));
+  const prefire = practice.options.filter((o) => o.kind === "prefire");
+  const other = practice.options.filter((o) => o.kind !== "prefire");
+  const option = (o: (typeof practice.options)[number]) => (
+    <button
+      key={o.key}
+      className="btn small"
+      disabled={busy || !signedIn || (!busyKeys.has(o.key) && practice.freeServers === 0)}
+      onClick={() => act(() => play.startPractice(o.key))}
+      title={busyKeys.has(o.key) ? "Already running: you'll join that one" : undefined}
+    >
+      {o.kind === "prefire" ? mapName(o.map) : o.title}
+      {busyKeys.has(o.key) ? " · running" : ""}
+    </button>
+  );
+  return (
+    <section className="panel play-practice">
+      <div className="panel-head">
+        <h2>{practice.name}</h2>
+        <span className="hint">{`${practice.freeServers} of ${practice.servers} practice servers free`}</span>
+      </div>
+      {ended && (
+        <div className="notice info">
+          {ended.title}: {ended.status}
+        </div>
+      )}
+      {running.length > 0 && (
+        <div className="play-casual-list" style={{ marginBottom: 14 }}>
+          {running.map((p) => (
+            <div key={p.id} className="play-casual-server">
+              <div className="play-casual-info">
+                <b>{p.title}</b>
+                <span className="hint">{p.phase === "ready" ? `${p.people} ${p.people === 1 ? "player" : "players"} on it` : p.status}</span>
+              </div>
+              {p.joinInfo ? (
+                <a className="btn primary" href={p.joinInfo.steamUrl}>
+                  Join the server
+                </a>
+              ) : (
+                <span className="hint">{signedIn ? "Starting…" : "Sign in to join"}</span>
+              )}
+              {p.joinInfo && (
+                <>
+                  <p className="play-cs2-first">Start CS2 first, then press Join.</p>
+                  <p className="hint" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                    {p.hint}
+                  </p>
+                  <CopyLine label={`Or paste in the CS2 console (password ${p.joinInfo.password})`} text={p.joinInfo.console} />
+                </>
+              )}
+              {p.mine && (
+                <button className="btn small ghost" disabled={busy} onClick={() => act(() => play.endPractice(p.id))}>
+                  End practice
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {!signedIn ? (
+        <p className="hint">Sign in with Steam to start practice.</p>
+      ) : practice.freeServers === 0 && running.length === 0 ? (
+        <p className="hint">All practice servers are busy right now.</p>
+      ) : null}
+      {prefire.length > 0 && (
+        <div className="play-practice-group">
+          <h3>Prefire routes</h3>
+          <p className="hint">Bots wait where enemies usually hold; clear the route. Type !prefire in chat on the server to pick one.</p>
+          <div className="play-practice-options">{prefire.map(option)}</div>
+        </div>
+      )}
+      {other.length > 0 && (
+        <div className="play-practice-group">
+          <h3>Aim and other maps</h3>
+          <div className="play-practice-options">{other.map(option)}</div>
+        </div>
+      )}
+      <p className="hint" style={{ marginTop: 10 }}>
+        Pick one to get a server; someone already practising the same thing? You join them. It closes by itself when everyone has left.
+      </p>
+    </section>
   );
 }
 

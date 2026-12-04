@@ -105,6 +105,66 @@ const WIN_ROUNDS: Record<Mode, number> = { competitive: 13, wingman: 9, duel: 9,
 /** Nobody joins once a team is this close to winning. */
 const LATE_JOIN_CUTOFF = 2;
 
+/** Maps OpenPrefirePrac has prefire routes for. */
+export const PREFIRE_MAPS = ["de_inferno", "de_ancient", "de_mirage", "de_overpass", "de_anubis", "de_dust2", "de_nuke", "de_vertigo", "de_train"] as const;
+/** Aim Botz on the Steam Workshop. */
+export const AIM_BOTZ = "243702660";
+/** The plugin prefire practice needs on the server. */
+export const PREFIRE_PLUGIN = "openprefireprac";
+/** The practice config the bridge runs after every map load (Workshop practice maps only). */
+const PRACTICE_CFG = "cs2panel_practice.cfg";
+export const DEFAULT_PRACTICE_CONFIG = `// Aim maps and other Workshop practice maps: no rounds to win, respawn, money for everything.
+mp_warmup_end
+mp_ignore_round_win_conditions 1
+mp_roundtime 60
+mp_roundtime_defuse 60
+mp_timelimit 0
+mp_respawn_on_death_ct 1
+mp_respawn_on_death_t 1
+mp_buy_anywhere 1
+mp_buytime 9999
+mp_maxmoney 65535
+mp_startmoney 65535
+mp_afterroundmoney 65535
+mp_free_armor 2`;
+
+const PracticeSettings = z.object({
+  enabled: z.boolean(),
+  name: z.string().trim().min(1, "Give the practice card a name.").max(40),
+  /** Servers practice may use (shared with the lobbies: whichever is free). */
+  serverIds: z.array(z.number().int().positive()).max(20),
+  /** Prefire maps offered (needs OpenPrefirePrac on the server); empty: no prefire. */
+  prefire: z.array(z.enum(PREFIRE_MAPS)).max(PREFIRE_MAPS.length),
+  aimBotz: z.boolean(),
+  /** More Workshop practice maps. */
+  workshop: z
+    .array(
+      z.object({
+        id: z
+          .string()
+          .trim()
+          .regex(/^\d{3,20}$/, "A Workshop map needs its ID (the number in its Steam link)."),
+        title: z.string().trim().max(60),
+      }),
+    )
+    .max(20),
+  /** Run after each map load on Workshop practice maps (prefire sets itself up). */
+  config: z.string().max(20_000, "The practice config is too long (20,000 characters at most)."),
+  /** A session ends when nobody has been on its server this long. */
+  idleMinutes: z.number().int().min(2).max(60),
+});
+export type PracticeConfig = z.infer<typeof PracticeSettings>;
+export const DEFAULT_PRACTICE: PracticeConfig = {
+  enabled: false,
+  name: "Practice",
+  serverIds: [],
+  prefire: [...PREFIRE_MAPS],
+  aimBotz: true,
+  workshop: [],
+  config: DEFAULT_PRACTICE_CONFIG,
+  idleMinutes: 10,
+};
+
 const MapList = z
   .array(z.string().trim().min(1).max(80))
   .max(20)
@@ -201,6 +261,8 @@ export const MatchmakingSettingsSchema = z.object({
    * team's captain, who bans and picks after 2 seconds). Test matches stay out of the site's match lists.
    */
   testMode: z.boolean().default(false),
+  /** Practice servers players start from the site: prefire routes, Aim Botz, other Workshop practice maps. */
+  practice: PracticeSettings.default(DEFAULT_PRACTICE),
 });
 export type MatchmakingSettings = z.infer<typeof MatchmakingSettingsSchema>;
 
@@ -224,6 +286,7 @@ export const DEFAULT_SETTINGS: MatchmakingSettings = {
   gameAddress: "",
   vetoSeconds: 30,
   testMode: false,
+  practice: DEFAULT_PRACTICE,
 };
 
 export type RatingSource = "admin" | "leetify" | "self" | "none" | "bot";
@@ -481,7 +544,55 @@ export interface StateView {
   serverStates: { name: string; state: string; label: string }[];
   /** Servers set up for matches (in the pool, with the bridge), busy or not. */
   matchServers: number;
+  practice: { enabled: boolean; name: string; options: PracticeOption[]; sessions: PracticeView[]; freeServers: number; servers: number };
   now: number;
+}
+
+/** A practice server someone started from the site; anyone signed in may join it. */
+interface PracticeSession {
+  id: number;
+  serverId: number;
+  /** "prefire:de_mirage" or "workshop:ID". */
+  option: string;
+  title: string;
+  kind: "prefire" | "workshop";
+  map: string;
+  password: string;
+  startedBy: string;
+  startedAt: number;
+  readyAt: number | null;
+  lastPeopleAt: number;
+  phase: "starting" | "ready" | "ended";
+  status: string;
+  error: string | null;
+  /** Handed to the cleanup (or never held a server). */
+  released: boolean;
+  people: number;
+  polling: boolean;
+  pollFailures: number;
+  endedAt: number | null;
+}
+
+export interface PracticeOption {
+  key: string;
+  kind: "prefire" | "workshop";
+  title: string;
+  map: string;
+  hint: string;
+}
+
+export interface PracticeView {
+  id: number;
+  option: string;
+  title: string;
+  map: string;
+  hint: string;
+  phase: "starting" | "ready" | "ended";
+  status: string;
+  people: number;
+  mine: boolean;
+  /** Only for signed-in players, once the server is ready. */
+  join: { port: number; password: string } | null;
 }
 
 /** One line of a match scoreboard. Bots have steamId "BOT". */
@@ -531,6 +642,8 @@ export interface MatchmakingDeps {
   hasBridge: (serverId: number) => boolean;
   /** A plugin is being installed or updated on the server (it may be restarting). */
   pluginBusy?: (serverId: number) => boolean;
+  /** The plugin (catalog id) is installed on the server. */
+  hasPlugin?: (serverId: number, pluginId: string) => boolean;
   files: InstanceFiles;
   host: Host;
   rcon: RconExec;
@@ -561,6 +674,11 @@ const botTeamOf = (m: { teamA: Member[]; teamB: Member[] }): TeamKey | null => {
 /** People who should be on the server (the bot doesn't count). */
 const expected = (m: { teamA: Member[]; teamB: Member[] }) => humans(m.teamA).length + humans(m.teamB).length;
 const isActive = (m: Match) => ACTIVE.includes(m.phase);
+/** "de_dust2" → "Dust2", "cs_office" → "Office". */
+const stockTitle = (map: string) => {
+  const bare = map.replace(/^(de|cs|ar|dm)_/, "").replace(/_/g, " ");
+  return bare.charAt(0).toUpperCase() + bare.slice(1);
+};
 const MATCH_MARKER = "CS2PANEL_MATCH ";
 /** How long a bot captain (test mode) "thinks" before it bans or picks. */
 const BOT_TURN_MS = 2000;
@@ -570,6 +688,7 @@ export class Matchmaking {
   private lobby = new Map<string, LobbyEntry>();
   private drafts = new Map<Mode, Draft>();
   private matches: Match[] = [];
+  private practices: PracticeSession[] = [];
   private nextDraftId = 1;
   private timer: NodeJS.Timeout | null = null;
   private lastPoll = 0;
@@ -612,6 +731,7 @@ export class Matchmaking {
       look: { ...DEFAULT_LOOK, ...(stored.look ?? {}) },
       casual: { ...DEFAULT_SETTINGS.casual, ...(stored.casual ?? {}) },
       discord: { ...DEFAULT_SETTINGS.discord, ...(stored.discord ?? {}) },
+      practice: { ...DEFAULT_PRACTICE, ...(stored.practice ?? {}) },
     };
   }
 
@@ -726,13 +846,22 @@ export class Matchmaking {
       next.modes[m].serverIds = [...new Set(next.modes[m].serverIds ?? next.serverIds)].filter((id) => known.has(id) && !next.casual.serverIds.includes(id));
     }
     next.serverIds = [...new Set(MODES.flatMap((m) => next.modes[m].serverIds!))];
+    // Practice shares servers with the lobbies (whichever is free), never with the casual servers.
+    next.practice.serverIds = [...new Set(next.practice.serverIds)].filter((id) => known.has(id) && !next.casual.serverIds.includes(id));
+    next.practice.workshop = next.practice.workshop.filter((w, i, all) => all.findIndex((x) => x.id === w.id) === i && w.id !== AIM_BOTZ);
+    for (const w of next.practice.workshop) {
+      if (w.title) continue;
+      const info = await this.d.workshop(w.id).catch(() => null);
+      if (info && workshopBlocks(info.status)) throw badRequest(`Workshop map ${w.id}: ${info.message}`);
+      if (info?.title) w.title = info.title.slice(0, 60);
+    }
     // Discord links by server ID: drop deleted servers and empty fields. Servers that are only unticked keep theirs.
     const live = (id: string) => known.has(Number(id));
     next.discord.channels = Object.fromEntries(Object.entries(next.discord.channels).filter(([id, v]) => live(id) && (v.a || v.b)));
     next.discord.duelServers = Object.fromEntries(Object.entries(next.discord.duelServers ?? {}).filter(([id, v]) => live(id) && v));
     next.discord.casualServers = Object.fromEntries(Object.entries(next.discord.casualServers ?? {}).filter(([id, v]) => live(id) && v));
     for (const id of next.casual.serverIds) {
-      if (this.matches.some((m) => m.serverId === id && (isActive(m) || !m.released)) || this.cleanups.has(id)) {
+      if (this.reserved(id) || this.cleanups.has(id)) {
         throw badRequest(`${this.d.servers.require(id).name} is running a match right now. Make it casual when the match is over.`);
       }
     }
@@ -818,6 +947,11 @@ export class Matchmaking {
       this.d.db.prepare("UPDATE mm_matches SET status = 'abandoned', note = 'The panel restarted', ended_at = datetime('now') WHERE id = ?").run(row.id);
       if (row.server_id) this.queueCleanup(row.server_id, "The match was ended (the panel restarted). Back to the site for the next one.");
     }
+    const practices = this.d.db.prepare("SELECT id, server_id FROM mm_practice WHERE ended_at IS NULL").all() as { id: number; server_id: number }[];
+    for (const row of practices) {
+      this.d.db.prepare("UPDATE mm_practice SET ended_at = datetime('now'), note = 'The panel restarted' WHERE id = ?").run(row.id);
+      this.queueCleanup(row.server_id, "Practice was ended (the panel restarted). Back to the site for more.");
+    }
     // Cleanups that were still pending when the panel stopped, plus the ones above. Failures are retried by tick().
     const pending = this.d.db.prepare("SELECT server_id, reason, attempts, last_error FROM mm_cleanup").all() as {
       server_id: number;
@@ -872,11 +1006,15 @@ export class Matchmaking {
     }
 
     for (const c of this.cleanups.values()) if (!c.running && t >= c.nextAt) void this.runCleanup(c.serverId);
+    this.practices = this.practices.filter((p) => p.phase !== "ended" || !p.released || t - (p.endedAt ?? t) < 60_000);
 
     if (t - this.lastCasual >= POLL_MS && this.config().casual.serverIds.length) void this.refreshCasual();
     if (t - this.lastPoll >= POLL_MS) {
       this.lastPoll = t;
-      await Promise.all(this.matches.filter((m) => m.phase === "live" && !m.polling).map((m) => this.poll(m)));
+      await Promise.all([
+        ...this.matches.filter((m) => m.phase === "live" && !m.polling).map((m) => this.poll(m)),
+        ...this.practices.filter((p) => p.phase === "ready" && !p.polling).map((p) => this.pollPractice(p)),
+      ]);
     }
 
     // Ended matches stay a while for their own players (score, what happened); servers stay held until released.
@@ -1143,7 +1281,8 @@ export class Matchmaking {
   /** Looks up the names of the Workshop maps in the pools, so players see "Aim Botz" instead of a number. */
   async loadMapTitles(): Promise<void> {
     const c = this.config();
-    for (const map of new Set(MODES.flatMap((m) => c.modes[m].maps))) {
+    const practice = [`workshop:${AIM_BOTZ}`, ...c.practice.workshop.map((w) => `workshop:${w.id}`)];
+    for (const map of new Set([...MODES.flatMap((m) => c.modes[m].maps), ...practice])) {
       const spec = parseMapSpec(map);
       if (spec?.kind !== "workshop" || this.mapTitles.has(map)) continue;
       const info = await this.d.workshop(spec.id).catch(() => null);
@@ -1207,7 +1346,9 @@ export class Matchmaking {
 
   /** A match still holds the server: running, or not yet completely freed (kicked, unlocked, password back). */
   private reserved(serverId: number): boolean {
-    return this.matches.some((m) => m.serverId === serverId && (isActive(m) || !m.released));
+    return (
+      this.matches.some((m) => m.serverId === serverId && (isActive(m) || !m.released)) || this.practices.some((p) => p.serverId === serverId && !p.released)
+    );
   }
 
   /** When each server was last emptied and unlocked by matchmaking. */
@@ -1227,7 +1368,11 @@ export class Matchmaking {
     state: "free" | "in-match" | "freeing" | "cleanup-failed" | "people" | "no-bridge";
     label: string;
   }[] {
-    return this.poolRecords().map((s) => {
+    const practiceIds = new Set(this.config().practice.serverIds);
+    const records = this.d.servers.listRecords().filter((s) => this.poolRecords().some((x) => x.id === s.id) || practiceIds.has(s.id));
+    return records.map((s) => {
+      const practice = this.practices.find((p) => p.serverId === s.id && !p.released);
+      if (practice) return { id: s.id, name: s.name, state: "in-match" as const, label: `Practice: ${practice.title}` };
       const holder = this.matches.find((m) => m.serverId === s.id && (isActive(m) || !m.released));
       if (holder && isActive(holder)) return { id: s.id, name: s.name, state: "in-match" as const, label: `Running match ${holder.id}` };
       if (holder) return { id: s.id, name: s.name, state: "freeing" as const, label: "Showing the scoreboard, then emptied" };
@@ -1255,7 +1400,12 @@ export class Matchmaking {
    * then stopped ones (they need starting), then the ones just freed.
    */
   /** Free servers for a lobby's next match, best first. */
-  private async freeServers(mode: Mode): Promise<ServerRecord[]> {
+  private freeServers(mode: Mode): Promise<ServerRecord[]> {
+    return this.rankFree(this.poolRecords(mode));
+  }
+
+  /** The free ones of these servers, best first. */
+  private async rankFree(records: ServerRecord[]): Promise<ServerRecord[]> {
     const t = this.now();
     const free: { s: ServerRecord; rank: number; freed: number }[] = [];
     const ok = new Set(
@@ -1263,7 +1413,7 @@ export class Matchmaking {
         .filter((x) => x.state === "free")
         .map((x) => x.id),
     );
-    for (const s of this.poolRecords(mode)) {
+    for (const s of records) {
       if (!ok.has(s.id)) continue;
       const running = (await this.d.host.serviceStatus(s.slug)).state === "active";
       const freed = this.freedAt.get(s.id) ?? 0;
@@ -1274,8 +1424,8 @@ export class Matchmaking {
   }
 
   private freeCountSync(mode?: Mode): number {
-    const ids = mode ? new Set(this.poolRecords(mode).map((s) => s.id)) : null;
-    return this.serverStates().filter((x) => x.state === "free" && (!ids || ids.has(x.id))).length;
+    const ids = new Set(this.poolRecords(mode).map((s) => s.id));
+    return this.serverStates().filter((x) => x.state === "free" && ids.has(x.id)).length;
   }
 
   // ------------------------------------------------------------- making teams
@@ -1612,7 +1762,7 @@ export class Matchmaking {
         await this.d.servers.control(s.id, "start", { id: null }, { reason: `Matchmaking match ${m.id}` });
       }
       m.status = "Waiting for the server to answer";
-      await this.waitForBridge(s, m);
+      await this.waitForBridge(s, () => isActive(m));
       if (this.recleanIfEnded(m)) return;
 
       m.status = "Loading the map";
@@ -1639,7 +1789,7 @@ export class Matchmaking {
     }
   }
 
-  private async waitForBridge(s: ServerRecord, m: Match): Promise<void> {
+  private async waitForBridge(s: ServerRecord, alive: () => boolean): Promise<void> {
     const deadline = this.now() + 180_000;
     for (;;) {
       try {
@@ -1648,7 +1798,7 @@ export class Matchmaking {
       } catch {
         /* still starting */
       }
-      if (!isActive(m)) return;
+      if (!alive()) return;
       if (this.now() > deadline) throw new Error(`${s.name} didn't answer within 3 minutes.`);
       await this.sleep(3000);
     }
@@ -1741,6 +1891,258 @@ export class Matchmaking {
     });
   }
 
+  // ------------------------------------------------------------- practice
+
+  /** What practice offers: prefire routes (OpenPrefirePrac), Aim Botz, the organiser's Workshop maps. */
+  practiceOptions(c: MatchmakingSettings = this.config()): PracticeOption[] {
+    const p = c.practice;
+    const out: PracticeOption[] = p.prefire.map((map) => ({
+      key: `prefire:${map}`,
+      kind: "prefire" as const,
+      title: `Prefire: ${stockTitle(map)}`,
+      map,
+      hint: "Type !prefire in chat and pick a route. Bots wait where enemies usually hold.",
+    }));
+    const workshop = (id: string, title: string) => ({
+      key: `workshop:${id}`,
+      kind: "workshop" as const,
+      title: title || this.mapTitles.get(`workshop:${id}`) || `Workshop map ${id}`,
+      map: `workshop:${id}`,
+      hint: "The map has its own buttons and menus for bots and targets.",
+    });
+    if (p.aimBotz) out.push(workshop(AIM_BOTZ, this.mapTitles.get(`workshop:${AIM_BOTZ}`) ?? "Aim Botz"));
+    for (const w of p.workshop) out.push(workshop(w.id, w.title));
+    return out;
+  }
+
+  private practiceRecords(): ServerRecord[] {
+    const ids = new Set(this.config().practice.serverIds);
+    return this.d.servers.listRecords().filter((s) => ids.has(s.id));
+  }
+
+  /** Practice servers that can run this option (prefire needs its plugin). */
+  private practiceServersFor(opt: PracticeOption): ServerRecord[] {
+    return this.practiceRecords().filter((s) => this.d.hasBridge(s.id) && (opt.kind !== "prefire" || (this.d.hasPlugin?.(s.id, PREFIRE_PLUGIN) ?? false)));
+  }
+
+  /**
+   * Starts practice on a free server, or hands back the one already running for this option, so friends
+   * end up together. Returns the session's id.
+   */
+  async startPractice(by: string, key: string): Promise<number> {
+    const c = this.requireEnabled();
+    if (!c.practice.enabled) throw badRequest("Practice is closed right now.");
+    const opt = this.practiceOptions(c).find((o) => o.key === key);
+    if (!opt) throw badRequest("That practice isn't offered.");
+    if (this.activeMatchOf(by)) throw badRequest("You're in a match right now.");
+    const running = this.practices.find((p) => p.option === key && p.phase !== "ended");
+    if (running) return running.id;
+    const mine = this.practices.find((p) => p.startedBy === by && p.phase !== "ended");
+    if (mine) throw badRequest(`You already have ${mine.title} going. Join it, or end it first.`);
+    const fit = this.practiceServersFor(opt);
+    if (!fit.length) {
+      throw badRequest(
+        opt.kind === "prefire" ? "No practice server has OpenPrefirePrac yet. Ask the organiser." : "No server is set up for practice yet. Ask the organiser.",
+      );
+    }
+    const free = (await this.rankFree(fit)).filter((s) => !this.reserved(s.id) && !this.cleanups.has(s.id));
+    // Someone else may have started the same practice meanwhile.
+    const again = this.practices.find((p) => p.option === key && p.phase !== "ended");
+    if (again) return again.id;
+    const server = free[0];
+    if (!server) throw badRequest("All practice servers are busy right now. Try again when one is free.");
+    const id = Number(
+      this.d.db.prepare("INSERT INTO mm_practice (server_id, option, title, started_by) VALUES (?, ?, ?, ?)").run(server.id, key, opt.title, by)
+        .lastInsertRowid,
+    );
+    const t = this.now();
+    const session: PracticeSession = {
+      id,
+      serverId: server.id,
+      option: key,
+      title: opt.title,
+      kind: opt.kind,
+      map: opt.map,
+      password: randomInt(10_000_000, 100_000_000).toString(36),
+      startedBy: by,
+      startedAt: t,
+      readyAt: null,
+      lastPeopleAt: t,
+      phase: "starting",
+      status: "Getting a server ready",
+      error: null,
+      released: false,
+      people: 0,
+      polling: false,
+      pollFailures: 0,
+      endedAt: null,
+    };
+    this.practices.push(session);
+    this.removeFromLobby(by);
+    this.d.audit.record(null, "matchmaking.practice.started", server.id, { practice: opt.title, steamId: by, name: this.displayName(this.player(by)) });
+    void this.launchPractice(session);
+    return id;
+  }
+
+  private async launchPractice(p: PracticeSession): Promise<void> {
+    const alive = () => p.phase !== "ended";
+    try {
+      const s = this.d.servers.require(p.serverId);
+      if (!this.d.hasBridge(s.id)) throw new Error(`${s.name} doesn't have the CS2 Panel Bridge plugin.`);
+      const cfg = path.join(await this.d.files.liveDir(s.slug), "game", "csgo", "cfg", PRACTICE_CFG);
+      await fs.mkdir(path.dirname(cfg), { recursive: true, mode: 0o2775 });
+      const text = p.kind === "workshop" ? cleanModeConfig(this.config().practice.config).text : "";
+      await writeAtomic(cfg, `// Written by CS2 Panel for practice. Edit it on the Matchmaking page (Practice).\n${text}\n`, 0o664);
+      await this.matchFile(s, { version: 1, active: true, practice: true, matchId: `practice-${p.id}`, password: p.password, exec: PRACTICE_CFG, players: [] });
+      if (!alive()) return this.recleanPractice(p);
+
+      if ((await this.d.host.serviceStatus(s.slug)).state !== "active") {
+        p.status = "Starting the server";
+        await this.d.servers.control(s.id, "start", { id: null }, { reason: `Practice ${p.id}` });
+      }
+      p.status = "Waiting for the server to answer";
+      await this.waitForBridge(s, alive);
+      if (!alive()) return this.recleanPractice(p);
+
+      p.status = "Loading the map";
+      const before = await this.status(s).catch(() => null);
+      await this.exec(s, "cs2panel_match_reload");
+      await this.exec(s, `sv_password "${p.password}"`);
+      // Prefire runs in Competitive (as OpenPrefirePrac wants); Workshop practice maps in Casual.
+      const [gameType, gameMode] = p.kind === "prefire" ? [0, 1] : [0, 0];
+      await this.exec(s, gameModeLine(gameType, gameMode, p.map), 15_000).catch(() => undefined);
+      if (!alive()) return this.recleanPractice(p);
+      const deadline = this.now() + 120_000;
+      for (;;) {
+        const st = await this.status(s).catch(() => null);
+        const loaded = before?.mapLoads === undefined || st?.mapLoads === undefined || st.mapLoads > before.mapLoads;
+        if (st && st.matchId === `practice-${p.id}` && st.phase === "practice" && loaded) break;
+        if (!alive()) return this.recleanPractice(p);
+        if (this.now() > deadline) throw new Error(`${s.name} didn't finish loading within 2 minutes. Is its CS2 Panel Bridge up to date?`);
+        await this.sleep(2000);
+      }
+      p.phase = "ready";
+      p.readyAt = this.now();
+      p.lastPeopleAt = p.readyAt;
+      p.status = p.kind === "prefire" ? "Ready. Join, then type !prefire in chat." : "Ready. Join the server.";
+    } catch (e) {
+      if (!alive()) return this.recleanPractice(p);
+      await this.endPractice(p, `Couldn't start practice: ${(e as Error).message}`);
+    }
+  }
+
+  /** Practice ended while the launch was still talking to the server: make sure the cleanup runs after it. */
+  private recleanPractice(p: PracticeSession): void {
+    if (p.released) this.queueCleanup(p.serverId, "Practice is over. Back to the site for more.");
+  }
+
+  private async pollPractice(p: PracticeSession): Promise<void> {
+    p.polling = true;
+    try {
+      const s = this.d.servers.require(p.serverId);
+      let st: ReturnType<typeof parseMatchStatus>;
+      try {
+        st = await this.status(s);
+        p.pollFailures = 0;
+      } catch {
+        p.pollFailures++;
+        if (p.pollFailures >= 6) await this.endPractice(p, "The server stopped answering.");
+        return;
+      }
+      const t = this.now();
+      p.people = st.humans ?? 0;
+      if (p.people > 0) p.lastPeopleAt = t;
+      const idle = this.config().practice.idleMinutes;
+      if (p.people === 0 && t - Math.max(p.readyAt ?? t, p.lastPeopleAt) > idle * 60_000) {
+        await this.endPractice(p, `Nobody practised for ${idle} minutes.`);
+      }
+    } catch {
+      /* the server was deleted: ended below on the next start */
+    } finally {
+      p.polling = false;
+    }
+  }
+
+  private async endPractice(p: PracticeSession, note: string, actorId: number | null = null): Promise<void> {
+    if (p.phase === "ended") return;
+    p.phase = "ended";
+    p.endedAt = this.now();
+    p.status = note;
+    this.d.db.prepare("UPDATE mm_practice SET ended_at = datetime('now'), note = ? WHERE id = ?").run(note, p.id);
+    this.d.audit.record(actorId, "matchmaking.practice.ended", p.serverId, { practice: p.title, reason: note });
+    if (!p.released) {
+      p.released = true;
+      this.queueCleanup(p.serverId, "Practice is over. Back to the site for more.");
+      await this.runCleanup(p.serverId);
+    }
+  }
+
+  /** The player who started it ends their practice (or the organiser ends any from the panel). */
+  async stopPractice(by: string | null, id: number, actorId: number | null = null): Promise<void> {
+    const p = this.practices.find((x) => x.id === id && x.phase !== "ended");
+    if (!p) throw notFound("That practice has already ended.");
+    if (by !== null && p.startedBy !== by) throw badRequest("Only the player who started it can end it. It ends by itself when everyone has left.");
+    await this.endPractice(p, by !== null ? "Ended by the player who started it." : "Ended by the organiser.", actorId);
+  }
+
+  /** Practice sessions for the panel. */
+  practiceSessions(): {
+    id: number;
+    serverId: number;
+    serverName: string;
+    title: string;
+    phase: string;
+    status: string;
+    people: number;
+    startedBy: string;
+    startedAt: number;
+  }[] {
+    return this.practices
+      .filter((p) => p.phase !== "ended")
+      .map((p) => ({
+        id: p.id,
+        serverId: p.serverId,
+        serverName: this.d.servers.listRecords().find((s) => s.id === p.serverId)?.name ?? `Server ${p.serverId}`,
+        title: p.title,
+        phase: p.phase,
+        status: p.status,
+        people: p.people,
+        startedBy: this.displayName(this.player(p.startedBy)),
+        startedAt: p.startedAt,
+      }));
+  }
+
+  private practiceState(viewer: string | null): StateView["practice"] {
+    const c = this.config();
+    const options = c.practice.enabled ? this.practiceOptions(c) : [];
+    const hints = new Map(options.map((o) => [o.key, o.hint]));
+    const ids = new Set(c.practice.serverIds);
+    return {
+      enabled: c.enabled && c.practice.enabled && options.length > 0,
+      name: c.practice.name,
+      options,
+      sessions: this.practices
+        .filter((p) => p.phase !== "ended" || (viewer !== null && p.startedBy === viewer && this.now() - (p.endedAt ?? 0) < 60_000))
+        .map((p) => {
+          const s = this.d.servers.listRecords().find((x) => x.id === p.serverId);
+          return {
+            id: p.id,
+            option: p.option,
+            title: p.title,
+            map: p.map,
+            hint: hints.get(p.option) ?? "",
+            phase: p.phase,
+            status: p.status,
+            people: p.people,
+            mine: viewer !== null && p.startedBy === viewer,
+            join: viewer !== null && p.phase === "ready" && s ? { port: s.port, password: p.password } : null,
+          };
+        }),
+      freeServers: this.serverStates().filter((x) => x.state === "free" && ids.has(x.id)).length,
+      servers: this.practiceRecords().filter((s) => this.d.hasBridge(s.id)).length,
+    };
+  }
+
   // ------------------------------------------------------------- cleanup after a match
 
   /** The Discord bot, when there is one. Never awaited: Discord can't hold up or fail a match. */
@@ -1763,7 +2165,7 @@ export class Matchmaking {
 
   /** Matchmaking is using the server: a match on it, its scoreboard time, or its cleanup afterwards. */
   inUse(serverId: number): boolean {
-    return this.matches.some((m) => m.serverId === serverId && (isActive(m) || !m.released)) || this.cleanups.has(serverId);
+    return this.reserved(serverId) || this.cleanups.has(serverId);
   }
 
   /**
@@ -2315,6 +2717,7 @@ export class Matchmaking {
       freeServers: this.freeCountSync(),
       serverStates: this.serverStates().map(({ name, state, label }) => ({ name, state, label })),
       matchServers: this.poolRecords().filter((s) => this.d.hasBridge(s.id)).length,
+      practice: this.practiceState(viewer),
       now: this.now(),
     };
   }
