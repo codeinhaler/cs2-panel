@@ -34,7 +34,7 @@ namespace Cs2PanelBridge;
 public partial class Cs2PanelBridge : BasePlugin
 {
     public override string ModuleName => "CS2 Panel Bridge";
-    public override string ModuleVersion => "1.12.0";
+    public override string ModuleVersion => "1.12.1";
     public override string ModuleAuthor => "cs2-panel";
     public override string ModuleDescription => "Enforces cs2-panel bans, locks matchmaking matches and reports players to the panel.";
 
@@ -660,7 +660,9 @@ public partial class Cs2PanelBridge : BasePlugin
         var all = Utilities.GetPlayers().Where(p => p is { IsValid: true, IsBot: true, IsHLTV: false }).ToList();
         var spare = all.Where(p => (CsTeam)p.TeamNum is not (CsTeam.Terrorist or CsTeam.CounterTerrorist)).ToList();
         foreach (var side in want.Keys) spare.AddRange(all.Where(p => (CsTeam)p.TeamNum == side).Skip(want[side]));
-        foreach (var side in want.Keys)
+        // The team that wants the most bots first: if the server can't fit them all, the team with the
+        // fewest people (a team of only bots in a test match) isn't the one that ends up short.
+        foreach (var side in want.Keys.OrderByDescending(k => want[k]).ToList())
         {
             var have = all.Count(p => (CsTeam)p.TeamNum == side) - spare.Count(p => (CsTeam)p.TeamNum == side);
             while (have < want[side] && spare.Count > 0)
