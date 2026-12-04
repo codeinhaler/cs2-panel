@@ -128,6 +128,14 @@ public partial class Cs2PanelBridge : BasePlugin
         RegisterEventHandler<EventRoundStart>((_, _) => { _roundOver = false; return HookResult.Continue; });
         RegisterEventHandler<EventRoundEnd>((_, _) => { _roundOver = true; return HookResult.Continue; });
         AddCommandListener("jointeam", OnJoinTeam);
+        // OpenPrefirePrac (for the site's practice) may sit on a server that also runs matches: no
+        // prefire during a match, it would move bots and players around.
+        AddCommandListener("css_prefire", (player, _) =>
+        {
+            if (_match == null || _practice != null) return HookResult.Continue;
+            player?.PrintToChat(" \u0004[Panel]\u0001 Prefire practice isn't available during a match.");
+            return HookResult.Handled;
+        });
         // Tell people in warmup who the match is still waiting for.
         AddTimer(30.0f, AnnounceMissing, TimerFlags.REPEAT);
         if (hotReload)
