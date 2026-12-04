@@ -31,12 +31,14 @@ setInterval(() => {
 services.tls.start();
 services.matchmaking.start();
 services.ingame.start();
+services.pluginQueue.start();
 
 const shutdown = async () => {
   services.players.stopPolling();
   services.automation.stop();
   services.matchmaking.stop();
   services.ingame.stop();
+  services.pluginQueue.stop();
   services.tls.stop();
   await services.publicSite.close();
   await fastify.close();

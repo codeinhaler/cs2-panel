@@ -143,6 +143,28 @@ const SECTIONS: Section[] = [
     items: [{ term: "Servers", text: "Untick a server to leave it out. Changes apply live to running servers." }],
   },
   {
+    id: "shared-plugins",
+    title: "Shared plugins",
+    where: "Game servers → Shared plugins",
+    intro:
+      "Install, update or remove one plugin on several servers at once. A single server's plugins are still managed on its own Plugins tab, and both see the same installs.",
+    items: [
+      {
+        term: "When changes run",
+        text: "When the server is empty (default): waits until nobody is on it and matchmaking isn't using it (a match, practice or the cleanup after); stopped servers go right away. Right away: running servers restart at once, so players on them are dropped.",
+      },
+      { term: "Update everything", text: "Queues an update for every installed plugin that isn't on its newest version, on every server." },
+      {
+        term: "Plugins",
+        text: "Each plugin with its newest version and how many servers have it. Open it to see each server's version, tick servers, and Install / update or Remove. Missing dependencies are installed with it; a plugin others need can't be removed.",
+      },
+      {
+        term: "Queue",
+        text: "Changes run one at a time, in order, because an install restarts a running server. Waiting ones show why (players on it, matchmaking, a CS2 update) and can be cancelled. Queuing the same plugin for a server again replaces the waiting change. The queue is kept until the panel restarts.",
+      },
+    ],
+  },
+  {
     id: "ingame",
     title: "In-game admins",
     where: "Game servers → In-game admins",
@@ -262,7 +284,10 @@ const SECTIONS: Section[] = [
         term: "Aim and other Workshop maps",
         text: "Aim Botz (Workshop 243702660) plus any Workshop maps you add (names come from Steam when you save). They load in Casual, then the practice config runs: by default no rounds to win, respawn, buy anywhere, full money.",
       },
-      { term: "Close after", text: "A practice ends when nobody has been on its server this many minutes (default 10). The player who started it can also end it on the site." },
+      {
+        term: "Close after",
+        text: "A practice ends when nobody has been on its server this many minutes (default 10). The player who started it can also end it on the site.",
+      },
     ],
   },
   {

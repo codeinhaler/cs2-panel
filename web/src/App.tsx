@@ -1,3 +1,4 @@
+import { SharedPluginsPage } from "./pages/SharedPlugins";
 import { InGameAdminsPage } from "./pages/InGameAdmins";
 import { useEffect, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
@@ -56,6 +57,7 @@ export function App() {
             <Route path="backups" element={<BackupsPage />} />
             <Route path="shared" element={<SharedPage />} />
             <Route path="ingame" element={<InGameAdminsPage />} />
+            <Route path="plugins" element={<SharedPluginsPage />} />
             <Route path="matchmaking" element={<MatchmakingPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="help" element={<HelpPage />} />
@@ -93,7 +95,7 @@ function Shell() {
         <NavLink to="/" end className="nav-link">
           Monitor
         </NavLink>
-        <NavGroup id="game" label="Game servers" paths={["/servers", "/game", "/presets", "/shared", "/ingame"]}>
+        <NavGroup id="game" label="Game servers" paths={["/servers", "/game", "/presets", "/shared", "/plugins", "/ingame"]}>
           <NavLink to="/servers" className="nav-link">
             Servers
           </NavLink>
@@ -105,6 +107,9 @@ function Shell() {
           </NavLink>
           <NavLink to="/shared" className="nav-link">
             Shared settings
+          </NavLink>
+          <NavLink to="/plugins" className="nav-link">
+            Shared plugins
           </NavLink>
           <NavLink to="/ingame" className="nav-link">
             In-game admins

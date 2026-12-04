@@ -175,6 +175,8 @@ function describe(e: AuditEntry): string {
       return `made ${str("name")} (${str("steamId")}) an in-game admin with ${str("flags")}`;
     case "gameadmin.remove":
       return `removed in-game admin ${str("steamId")}`;
+    case "plugin.bulk":
+      return `queued ${str("action") === "remove" ? "removing" : "installing/updating"} ${str("plugin")} on ${Array.isArray(d.servers) ? (d.servers as string[]).join(", ") : ""} (${str("when")})`;
     case "plugin.install": {
       const extra = Array.isArray(d.alsoInstalled) && d.alsoInstalled.length ? `, plus ${(d.alsoInstalled as string[]).join(", ")}` : "";
       return `installed ${str("plugin")} ${str("version")}${extra}`;

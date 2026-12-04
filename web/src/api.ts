@@ -690,6 +690,34 @@ export interface MatchmakingInfo {
   }[];
 }
 
+export interface SharedPluginInfo {
+  id: string;
+  name: string;
+  description: string;
+  library: boolean;
+  requires: string[];
+  latest: string | null;
+  installed: Record<string, string>;
+}
+export interface PluginTask {
+  id: number;
+  serverId: number;
+  serverName: string;
+  pluginId: string;
+  pluginName: string;
+  action: "install" | "remove";
+  waitEmpty: boolean;
+  state: "queued" | "waiting" | "running" | "done" | "failed" | "cancelled";
+  note: string | null;
+  queuedAt: string;
+  finishedAt: string | null;
+}
+export interface SharedPlugins {
+  plugins: SharedPluginInfo[];
+  servers: { id: number; name: string; running: boolean; inUse: boolean }[];
+  tasks: PluginTask[];
+}
+
 export interface InGamePermInfo {
   id: string;
   label: string;
@@ -849,6 +877,12 @@ export const api = {
   checkPort: (port: number, serverId?: number) => request<{ problem: string | null }>("GET", `/api/ports/check?${q({ port, serverId })}`),
 
   servers: () => request<{ servers: Server[] }>("GET", "/api/servers"),
+  sharedPlugins: () => request<SharedPlugins>("GET", "/api/plugins/shared"),
+  queuePlugin: (pluginId: string, serverIds: number[], action: "install" | "remove", waitEmpty: boolean) =>
+    request<{ tasks: PluginTask[] }>("POST", "/api/plugins/shared/queue", { pluginId, serverIds, action, waitEmpty }),
+  updateAllPlugins: (waitEmpty: boolean) => request<{ tasks: PluginTask[] }>("POST", "/api/plugins/shared/update-all", { waitEmpty }),
+  cancelPluginTask: (id: number) => request<{ tasks: PluginTask[] }>("DELETE", `/api/plugins/shared/tasks/${id}`),
+  clearPluginTasks: () => request<{ tasks: PluginTask[] }>("POST", "/api/plugins/shared/clear", {}),
   ingame: () => request<InGameInfo>("GET", "/api/ingame"),
   saveIngameRole: (id: number | null, role: { name: string; perms: string[] }) =>
     request<{ role: InGameRole }>(id === null ? "POST" : "PUT", id === null ? "/api/ingame/roles" : `/api/ingame/roles/${id}`, role),

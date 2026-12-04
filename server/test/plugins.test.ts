@@ -69,6 +69,8 @@ let host: FakeHost;
 let fixtures: string;
 let assetFail = false;
 const rconCalls: string[] = [];
+/** RCON status fails (as when a server doesn't answer): nobody can tell who's on it. */
+let statusFails = false;
 
 function zip(name: string, files: Record<string, string>): string {
   const src = mkdtempSync(path.join(tmpdir(), "zsrc-"));
@@ -153,6 +155,7 @@ beforeEach(async () => {
   buildFixtures();
   assetFail = false;
   rconCalls.length = 0;
+  statusFails = false;
   const config: Config = {
     host: "127.0.0.1",
     port: 0,
@@ -180,6 +183,7 @@ beforeEach(async () => {
     updateRecovery: { windowMs: 400, pollMs: 10, stableMs: 0 },
     rcon: async (_o, cmd) => {
       rconCalls.push(cmd);
+      if (cmd === "status" && statusFails) throw new Error("RCON timed out");
       if (cmd === "meta list") return "Listing 1 plugin:\n  [01] CounterStrikeSharp (1.0.370) by Roflmuffin\n";
       if (cmd === "css_plugins list") return '[#1:LOADED]: "CS2-SimpleAdmin" (1.9.1) by daffyyyy\n';
       return "";
@@ -263,6 +267,64 @@ describe("plugin management", () => {
       content: "sv_hibernate_when_empty 0\nsv_hibernate_when_empty 1 // later wins\n",
     });
     expect((await call(c, "GET", `/api/servers/${s.id}/plugins`)).body.warnings[0]).toMatch(/hibernates/);
+  });
+
+  it("shared plugins: queues one plugin for several servers, waits for empty servers, runs one change at a time", async () => {
+    const c = await login();
+    const a = await newServer(c, "A", 27015);
+    const b = await newServer(c, "B", 27016);
+    for (const s of [a, b]) await call(c, "POST", `/api/servers/${s.id}/plugins/counterstrikesharp/install`, { version: "v369" });
+    await call(c, "POST", `/api/servers/${b.id}/start`, {});
+
+    let shared = (await call(c, "GET", "/api/plugins/shared")).body;
+    const css = shared.plugins.find((p: any) => p.id === "counterstrikesharp");
+    expect(css).toMatchObject({ latest: "v370", installed: { [a.id]: "v369", [b.id]: "v369" } });
+    expect(shared.servers).toMatchObject([
+      { id: a.id, running: false },
+      { id: b.id, running: true },
+    ]);
+
+    // Update everything, when empty: the stopped server goes now, the running one waits (nobody can tell who's on it here).
+    statusFails = true;
+    const all = await call(c, "POST", "/api/plugins/shared/update-all", { waitEmpty: true });
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    expect(all.body.tasks.map((t: any) => [t.pluginId, t.serverName])).toEqual([
+      ["counterstrikesharp", "A"],
+      ["counterstrikesharp", "B"],
+    ]);
+    await app.services.pluginQueue.tick();
+    shared = (await call(c, "GET", "/api/plugins/shared")).body;
+    expect(shared.plugins.find((p: any) => p.id === "counterstrikesharp").installed).toEqual({ [a.id]: "v370", [b.id]: "v369" });
+    expect(shared.tasks.map((t: any) => [t.serverName, t.state])).toEqual([
+      ["A", "done"],
+      ["B", "waiting"],
+    ]);
+    expect(shared.tasks[0].note).toBe("Updated v369 → v370.");
+    expect(shared.tasks[1].note).toMatch(/^Waiting/);
+
+    // Right away replaces the waiting change and restarts the running server.
+    statusFails = false;
+    await call(c, "POST", "/api/plugins/shared/queue", { pluginId: "counterstrikesharp", serverIds: [b.id], action: "install", waitEmpty: false });
+    await app.services.pluginQueue.tick();
+    shared = (await call(c, "GET", "/api/plugins/shared")).body;
+    expect(shared.tasks.map((t: any) => t.state)).toEqual(["done", "cancelled", "done"]);
+    expect(shared.tasks[2].note).toBe("Updated v369 → v370 (server restarted).");
+    expect(host.running.has(b.slug)).toBe(true);
+    expect((await call(c, "POST", "/api/plugins/shared/update-all", { waitEmpty: true })).body.error).toMatch(/already on its newest/);
+
+    // A plugin others need can't go; the reason is kept. A waiting change can be cancelled.
+    await call(c, "POST", "/api/plugins/shared/queue", { pluginId: "metamod", serverIds: [a.id], action: "remove", waitEmpty: true });
+    await app.services.pluginQueue.tick();
+    const failed = (await call(c, "GET", "/api/plugins/shared")).body.tasks.at(-1);
+    expect(failed).toMatchObject({ state: "failed", pluginName: "Metamod:Source" });
+    expect(failed.note).toMatch(/CounterStrikeSharp first/);
+    statusFails = true;
+    const waiting = (await call(c, "POST", "/api/plugins/shared/queue", { pluginId: "metamod", serverIds: [b.id], action: "remove", waitEmpty: true })).body
+      .tasks[0];
+    await app.services.pluginQueue.tick();
+    expect((await call(c, "DELETE", `/api/plugins/shared/tasks/${waiting.id}`)).body.tasks.at(-1).state).toBe("cancelled");
+    expect((await call(c, "POST", "/api/plugins/shared/clear", {})).body.tasks).toEqual([]);
+    expect((await call(c, "GET", "/api/audit")).body.entries.some((e: any) => e.action === "plugin.bulk")).toBe(true);
   });
 
   it("restarts a running server around the install, with the overlay unmounted while files change", async () => {

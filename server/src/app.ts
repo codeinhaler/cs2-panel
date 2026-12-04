@@ -39,6 +39,7 @@ import { SharedConfigService, withoutSharedBlock } from "./servers/shared-config
 import { WorkshopLookup, workshopBlocks } from "./game/workshop.js";
 import { parseMapSpec } from "./servers/map-spec.js";
 import { INGAME_PERMS, InGameAdmins } from "./ingame/admins.js";
+import { PluginQueue } from "./plugins/bulk.js";
 import { CommandSchema, commandPermission, gameModeLine, rconFor } from "./servers/commands.js";
 import { Settings } from "./settings.js";
 import { Automation } from "./automation/index.js";
@@ -108,6 +109,7 @@ export interface App {
     tls: TlsService;
     discordBot: DiscordBot;
     ingame: InGameAdmins;
+    pluginQueue: PluginQueue;
   };
 }
 
@@ -284,6 +286,15 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     isMatchActive: (id) => matchmaking.isMatchActive(id),
   });
   matchmaking.voice = discordBot;
+  // Shared plugin changes: one plugin on several servers, one change at a time.
+  const pluginQueue = new PluginQueue({
+    plugins,
+    servers: () => servers.listRecords(),
+    humans,
+    inUse: (id) => matchmaking.inUse(id),
+    audit,
+    gateBusy: () => gate.busy,
+  });
   // In-game admins: the bridge's !panel menu (people by SteamID with a role, and the maps it offers).
   const ingame = new InGameAdmins({
     db,
@@ -1027,6 +1038,45 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     }
   });
 
+  // Shared plugins: install, update or remove one plugin on several servers (queued, one at a time).
+  app.get("/api/plugins/shared", async (req) => {
+    requirePerm(req, "view");
+    const list = servers.listRecords();
+    const states = await Promise.all(list.map((s) => host.serviceStatus(s.slug).catch(() => null)));
+    return {
+      plugins: await pluginQueue.overview(),
+      servers: list.map((s, i) => ({ id: s.id, name: s.name, running: states[i]?.state === "active", inUse: matchmaking.inUse(s.id) })),
+      tasks: pluginQueue.list(),
+    };
+  });
+  app.post("/api/plugins/shared/queue", async (req) => {
+    const user = requirePerm(req, "plugins.manage");
+    const body = z
+      .object({
+        pluginId: z.string().min(1),
+        serverIds: z.array(z.number().int().positive()).max(100),
+        action: z.enum(["install", "remove"]),
+        waitEmpty: z.boolean(),
+      })
+      .parse(req.body);
+    return { tasks: pluginQueue.enqueue(body.pluginId, body.serverIds, body.action, body.waitEmpty, user.id) };
+  });
+  app.post("/api/plugins/shared/update-all", async (req) => {
+    const user = requirePerm(req, "plugins.manage");
+    const { waitEmpty } = z.object({ waitEmpty: z.boolean() }).parse(req.body);
+    return { tasks: await pluginQueue.enqueueAllUpdates(waitEmpty, user.id) };
+  });
+  app.delete("/api/plugins/shared/tasks/:id", async (req) => {
+    requirePerm(req, "plugins.manage");
+    pluginQueue.cancel(idParam.parse(req.params).id);
+    return { tasks: pluginQueue.list() };
+  });
+  app.post("/api/plugins/shared/clear", async (req) => {
+    requirePerm(req, "plugins.manage");
+    pluginQueue.clearFinished();
+    return { tasks: pluginQueue.list() };
+  });
+
   app.post("/api/servers/:id/plugins/:pluginId/install", async (req) => {
     const user = requirePerm(req, "plugins.manage");
     const { id, pluginId } = z.object({ id: z.coerce.number().int(), pluginId: z.string() }).parse(req.params);
@@ -1746,6 +1796,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       tls,
       discordBot,
       ingame,
+      pluginQueue,
     },
   };
 }
