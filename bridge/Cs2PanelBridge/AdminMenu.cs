@@ -6,7 +6,6 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
 using CounterStrikeSharp.API.Modules.Commands;
-using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
 
@@ -148,11 +147,12 @@ public partial class Cs2PanelBridge
     {
         var admin = AdminOf(player);
         if (admin == null) return;
-        var menu = new CenterHtmlMenu("CS2 Panel", this);
+        CloseMenu(player);
+        var menu = new PanelMenu("CS2 Panel");
         var any = false;
-        if (MayNow(admin, "map")) { menu.AddMenuOption("Change map", (p, _) => OpenMaps(p)); any = true; }
-        if (MayNow(admin, "restart")) { menu.AddMenuOption("Restart the game", (p, _) => ConfirmRestart(p)); any = true; }
-        if (MayNow(admin, "kick")) { menu.AddMenuOption("Kick a player", (p, _) => OpenKick(p)); any = true; }
+        if (MayNow(admin, "map")) { menu.Add("Change map", p => OpenMaps(p)); any = true; }
+        if (MayNow(admin, "restart")) { menu.Add("Restart the game", p => ConfirmRestart(p)); any = true; }
+        if (MayNow(admin, "kick")) { menu.Add("Kick a player", p => OpenKick(p)); any = true; }
         if (MayNow(admin, "cvar")) Tell(player, "Change a setting: !panel cvar <name> <value>");
         if (Has(admin, "rcon")) Tell(player, "Run a command: !panel rcon <command>");
         if (!any)
@@ -162,22 +162,22 @@ public partial class Cs2PanelBridge
                 : "Your role has nothing to do in the menu.");
             return;
         }
-        MenuManager.OpenCenterHtmlMenu(this, player, menu);
-        Tell(player, "Pick with !1 to !9 in chat.");
+        OpenMenu(player, menu);
+        Tell(player, "W/S to move, E to pick, R to go back.");
     }
 
     /// <summary>Asks before doing it, with a warning when a match is running.</summary>
     private void Confirm(CCSPlayerController player, string question, Action<CCSPlayerController> yes)
     {
         var title = MatchRunning ? $"<font color='#ff5555'>A match is running here.</font><br>{question}" : question;
-        var menu = new CenterHtmlMenu(title, this);
-        menu.AddMenuOption("Yes", (p, _) =>
+        var menu = new PanelMenu(title);
+        menu.Add("Yes", p =>
         {
-            MenuManager.CloseActiveMenu(p);
+            CloseMenu(p);
             yes(p);
         });
-        menu.AddMenuOption("No", (p, _) => MenuManager.CloseActiveMenu(p));
-        MenuManager.OpenCenterHtmlMenu(this, player, menu);
+        menu.Add("No", BackMenu);
+        OpenMenu(player, menu);
     }
 
     // ------------------------------------------------------------- maps
@@ -199,24 +199,24 @@ public partial class Cs2PanelBridge
         }
         if (builtIn.Count > 0 && workshop.Count > 0)
         {
-            var menu = new CenterHtmlMenu("Change map", this);
-            menu.AddMenuOption($"Built-in maps ({builtIn.Count})", (p, _) => OpenMapList(p, "Built-in maps", builtIn));
-            menu.AddMenuOption($"Workshop maps ({workshop.Count})", (p, _) => OpenMapList(p, "Workshop maps", workshop));
-            MenuManager.OpenCenterHtmlMenu(this, player, menu);
+            var menu = new PanelMenu("Change map");
+            menu.Add($"Built-in maps ({builtIn.Count})", p => OpenMapList(p, "Built-in maps", builtIn));
+            menu.Add($"Workshop maps ({workshop.Count})", p => OpenMapList(p, "Workshop maps", workshop));
+            OpenMenu(player, menu);
         }
         else OpenMapList(player, "Change map", builtIn.Count > 0 ? builtIn : workshop);
     }
 
     private void OpenMapList(CCSPlayerController player, string title, List<MenuMap> maps)
     {
-        var menu = new CenterHtmlMenu(title, this);
+        var menu = new PanelMenu(title);
         foreach (var m in maps)
         {
             var current = m.Map != null && m.Map.Equals(Server.MapName, StringComparison.OrdinalIgnoreCase);
             var label = Html(m.Title) + (current ? " <font color='#999999'>(now)</font>" : "");
-            menu.AddMenuOption(label, (p, _) => Confirm(p, $"Change to {Html(m.Title)}?", q => ChangeMap(q, m)));
+            menu.Add(label, p => Confirm(p, $"Change to {Html(m.Title)}?", q => ChangeMap(q, m)));
         }
-        MenuManager.OpenCenterHtmlMenu(this, player, menu);
+        OpenMenu(player, menu);
     }
 
     private void ChangeMap(CCSPlayerController player, MenuMap m)
@@ -264,15 +264,15 @@ public partial class Cs2PanelBridge
             Tell(player, "Nobody else is on the server.");
             return;
         }
-        var menu = new CenterHtmlMenu("Kick a player", this);
+        var menu = new PanelMenu("Kick a player");
         foreach (var target in others)
         {
             var userId = target.UserId!.Value;
             var steamId = target.SteamID;
             var name = target.PlayerName;
-            menu.AddMenuOption(Html(name), (p, _) => Confirm(p, $"Kick {Html(name)}?", q => KickPlayer(q, userId, steamId, name)));
+            menu.Add(Html(name), p => Confirm(p, $"Kick {Html(name)}?", q => KickPlayer(q, userId, steamId, name)));
         }
-        MenuManager.OpenCenterHtmlMenu(this, player, menu);
+        OpenMenu(player, menu);
     }
 
     private void KickPlayer(CCSPlayerController player, int userId, ulong steamId, string name)

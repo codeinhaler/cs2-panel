@@ -169,7 +169,7 @@ const SECTIONS: Section[] = [
     title: "In-game admins",
     where: "Game servers → In-game admins",
     intro:
-      "People who may use the admin menu in the game, without a panel login: they type !panel in chat on a server with the CS2 Panel Bridge and pick with !1 to !9. Replaces CS2-SimpleAdmin's menu for changing maps, restarting and kicking. Changes reach the servers within a minute.",
+      "People who may use the admin menu in the game, without a panel login: they type !panel in chat on a server with the CS2 Panel Bridge and scroll it with W/S, pick with E, go back with R (they stand still while it is open). Replaces CS2-SimpleAdmin's menu for changing maps, restarting and kicking. Changes reach the servers within a minute.",
     items: [
       {
         term: "People",
