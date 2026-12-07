@@ -107,8 +107,6 @@ const LATE_JOIN_CUTOFF = 2;
 
 /** Maps OpenPrefirePrac has prefire routes for. */
 export const PREFIRE_MAPS = ["de_inferno", "de_ancient", "de_mirage", "de_overpass", "de_anubis", "de_dust2", "de_nuke", "de_vertigo", "de_train"] as const;
-/** Aim Botz on the Steam Workshop. */
-export const AIM_BOTZ = "243702660";
 /** The plugin prefire practice needs on the server. */
 export const PREFIRE_PLUGIN = "openprefireprac";
 /** The practice config the bridge runs after every map load (Workshop practice maps only). */
@@ -135,7 +133,6 @@ const PracticeSettings = z.object({
   serverIds: z.array(z.number().int().positive()).max(20),
   /** Prefire maps offered (needs OpenPrefirePrac on the server); empty: no prefire. */
   prefire: z.array(z.enum(PREFIRE_MAPS)).max(PREFIRE_MAPS.length),
-  aimBotz: z.boolean(),
   /** More Workshop practice maps. */
   workshop: z
     .array(
@@ -159,7 +156,6 @@ export const DEFAULT_PRACTICE: PracticeConfig = {
   name: "Practice",
   serverIds: [],
   prefire: [...PREFIRE_MAPS],
-  aimBotz: true,
   workshop: [],
   config: DEFAULT_PRACTICE_CONFIG,
   idleMinutes: 10,
@@ -261,7 +257,7 @@ export const MatchmakingSettingsSchema = z.object({
    * team's captain, who bans and picks after 2 seconds). Test matches stay out of the site's match lists.
    */
   testMode: z.boolean().default(false),
-  /** Practice servers players start from the site: prefire routes, Aim Botz, other Workshop practice maps. */
+  /** Practice servers players start from the site: prefire routes and the organiser's Workshop practice maps. */
   practice: PracticeSettings.default(DEFAULT_PRACTICE),
 });
 export type MatchmakingSettings = z.infer<typeof MatchmakingSettingsSchema>;
@@ -848,7 +844,7 @@ export class Matchmaking {
     next.serverIds = [...new Set(MODES.flatMap((m) => next.modes[m].serverIds!))];
     // Practice shares servers with the lobbies (whichever is free), never with the casual servers.
     next.practice.serverIds = [...new Set(next.practice.serverIds)].filter((id) => known.has(id) && !next.casual.serverIds.includes(id));
-    next.practice.workshop = next.practice.workshop.filter((w, i, all) => all.findIndex((x) => x.id === w.id) === i && w.id !== AIM_BOTZ);
+    next.practice.workshop = next.practice.workshop.filter((w, i, all) => all.findIndex((x) => x.id === w.id) === i);
     for (const w of next.practice.workshop) {
       if (w.title) continue;
       const info = await this.d.workshop(w.id).catch(() => null);
@@ -1278,10 +1274,10 @@ export class Matchmaking {
     return this.d.servers.listRecords().filter((s) => ids.has(s.id));
   }
 
-  /** Looks up the names of the Workshop maps in the pools, so players see "Aim Botz" instead of a number. */
+  /** Looks up the names of the Workshop maps in the pools, so players see map names instead of numbers. */
   async loadMapTitles(): Promise<void> {
     const c = this.config();
-    const practice = [`workshop:${AIM_BOTZ}`, ...c.practice.workshop.map((w) => `workshop:${w.id}`)];
+    const practice = c.practice.workshop.map((w) => `workshop:${w.id}`);
     for (const map of new Set([...MODES.flatMap((m) => c.modes[m].maps), ...practice])) {
       const spec = parseMapSpec(map);
       if (spec?.kind !== "workshop" || this.mapTitles.has(map)) continue;
@@ -1893,7 +1889,7 @@ export class Matchmaking {
 
   // ------------------------------------------------------------- practice
 
-  /** What practice offers: prefire routes (OpenPrefirePrac), Aim Botz, the organiser's Workshop maps. */
+  /** What practice offers: prefire routes (OpenPrefirePrac) and the organiser's Workshop maps. */
   practiceOptions(c: MatchmakingSettings = this.config()): PracticeOption[] {
     const p = c.practice;
     const out: PracticeOption[] = p.prefire.map((map) => ({
@@ -1910,7 +1906,6 @@ export class Matchmaking {
       map: `workshop:${id}`,
       hint: "The map has its own buttons and menus for bots and targets.",
     });
-    if (p.aimBotz) out.push(workshop(AIM_BOTZ, this.mapTitles.get(`workshop:${AIM_BOTZ}`) ?? "Aim Botz"));
     for (const w of p.workshop) out.push(workshop(w.id, w.title));
     return out;
   }

@@ -909,7 +909,6 @@ const PREFIRE_LABEL = (m: string) => {
 };
 
 function PracticeSettings({ info, value, manage, onChange }: { info: MatchmakingInfo; value: MmPractice; manage: boolean; onChange: (v: MmPractice) => void }) {
-  const [ws, setWs] = useState("");
   const [installing, setInstalling] = useState(false);
   const { can } = useApp();
   const canInstall = can("plugins.manage");
@@ -917,12 +916,6 @@ function PracticeSettings({ info, value, manage, onChange }: { info: Matchmaking
   const picked = info.servers.filter((s) => value.serverIds.includes(s.id));
   const missing = picked.filter((s) => !s.hasPrefire);
   const noPrefire = value.prefire.length > 0 && picked.length > 0 && !picked.some((s) => s.hasPrefire);
-  const addWorkshop = () => {
-    const id = /(\d{3,20})/.exec(ws)?.[1];
-    if (!id || value.workshop.some((w) => w.id === id)) return;
-    set("workshop", [...value.workshop, { id, title: "" }]);
-    setWs("");
-  };
   return (
     <div className="panel">
       <h2 style={{ marginBottom: 6 }}>Practice</h2>
@@ -962,7 +955,7 @@ function PracticeSettings({ info, value, manage, onChange }: { info: Matchmaking
                 <Link to={`/servers/${s.id}`}>{s.name}</Link> <span className="hint">port {s.port}</span>
                 {value.serverIds.includes(s.id) && !s.hasBridge && <span className="hint"> · needs CounterStrikeSharp (with CS2 Panel Bridge)</span>}
                 {value.serverIds.includes(s.id) && s.hasBridge && !s.hasPrefire && value.prefire.length > 0 && (
-                  <span className="hint"> · no OpenPrefirePrac: Aim Botz and Workshop maps only</span>
+                  <span className="hint"> · no OpenPrefirePrac: Workshop maps only</span>
                 )}
               </span>
             </label>
@@ -1004,48 +997,78 @@ function PracticeSettings({ info, value, manage, onChange }: { info: Matchmaking
         ))}
       </div>
 
-      <h3 style={{ margin: "18px 0 6px" }}>Aim and other Workshop maps</h3>
-      <label className="check">
-        <input type="checkbox" checked={value.aimBotz} onChange={(e) => set("aimBotz", e.target.checked)} disabled={!manage} />
-        <span>
-          Aim Botz <span className="hint">Workshop 243702660</span>
-        </span>
-      </label>
-      {value.workshop.map((w) => (
-        <div key={w.id} className="row-actions" style={{ marginTop: 6 }}>
-          <span>
-            {w.title || `Workshop map ${w.id}`} <span className="hint">{w.id}</span>
-          </span>
-          {manage && (
-            <button
-              type="button"
-              className="btn small ghost"
-              onClick={() =>
-                set(
-                  "workshop",
-                  value.workshop.filter((x) => x.id !== w.id),
-                )
-              }
-            >
-              Remove
-            </button>
-          )}
-        </div>
-      ))}
-      {manage && (
-        <div className="row-actions" style={{ marginTop: 8, flexWrap: "wrap" }}>
-          <input value={ws} onChange={(e) => setWs(e.target.value)} placeholder="Workshop link or ID" style={{ maxWidth: 300 }} spellCheck={false} />
-          <button type="button" className="btn small" onClick={addWorkshop} disabled={!/\d{3,20}/.test(ws)}>
-            Add Workshop map
-          </button>
-          <span className="hint">Its name comes from Steam when you save.</span>
+      <h3 style={{ margin: "18px 0 6px" }}>Workshop maps</h3>
+      <p className="hint" style={{ marginTop: 0 }}>
+        Aim, recoil, movement or any other practice map from the Steam Workshop. Each one is a practice players can pick on the site.
+      </p>
+      {value.workshop.length === 0 ? (
+        <p className="hint">None yet.</p>
+      ) : (
+        <div className="mm-maps">
+          {value.workshop.map((w) => (
+            <span key={w.id} className="check">
+              <span>
+                {w.title || `Workshop map ${w.id}`} <span className="hint">· Workshop {w.id}</span>
+              </span>
+              {manage && (
+                <button
+                  type="button"
+                  className="btn small ghost danger"
+                  style={{ marginLeft: 6, padding: "0 6px" }}
+                  aria-label={`Remove ${w.title || w.id}`}
+                  onClick={() =>
+                    set(
+                      "workshop",
+                      value.workshop.filter((x) => x.id !== w.id),
+                    )
+                  }
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
         </div>
       )}
+      {manage && <PracticeWorkshopAdd onAdd={(id, title) => !value.workshop.some((w) => w.id === id) && set("workshop", [...value.workshop, { id, title }])} />}
       <label className="field" style={{ marginTop: 14 }}>
         <span>Config for Workshop practice maps</span>
         <textarea rows={10} value={value.config} onChange={(e) => set("config", e.target.value)} disabled={!manage} spellCheck={false} className="mono" />
         <small>Run after the map loads (the map is started in Casual). Prefire sets itself up and doesn't use it.</small>
       </label>
+    </div>
+  );
+}
+
+/** Adding a Workshop practice map, checked with Steam as it's typed (like a lobby's map pool). */
+function PracticeWorkshopAdd({ onAdd }: { onAdd: (id: string, title: string) => void }) {
+  const [text, setText] = useState("");
+  const id = /(\d{3,20})/.exec(text)?.[1] ?? "";
+  const info = useWorkshopInfo(id, "map");
+  const canAdd = !!id && info !== null && info !== "loading" && (info.status === "ok" || info.status === "unknown");
+  return (
+    <div className="mm-workshop-add">
+      <div className="row-actions">
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Workshop map ID or link"
+          style={{ maxWidth: 260 }}
+          aria-label="Workshop practice map"
+        />
+        <button
+          type="button"
+          className="btn small"
+          disabled={!canAdd}
+          onClick={() => {
+            onAdd(id, info && info !== "loading" && info.title ? info.title.slice(0, 60) : "");
+            setText("");
+          }}
+        >
+          Add Workshop map
+        </button>
+      </div>
+      <WorkshopNote info={info} />
     </div>
   );
 }

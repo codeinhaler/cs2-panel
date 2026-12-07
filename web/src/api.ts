@@ -549,7 +549,6 @@ export interface MmPractice {
   name: string;
   serverIds: number[];
   prefire: string[];
-  aimBotz: boolean;
   workshop: { id: string; title: string }[];
   config: string;
   idleMinutes: number;

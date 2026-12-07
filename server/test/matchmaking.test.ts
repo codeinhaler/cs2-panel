@@ -1230,24 +1230,24 @@ describe("matchmaking site", () => {
     expect(fm.bots.counts).toEqual({ a: 4, b: 5 });
   });
 
-  it("practice: a player gets a free server for Aim Botz, friends join the same one, and it's freed when everyone has left", async () => {
+  it("practice: a player gets a free server for a Workshop aim map, friends join the same one, and it's freed when everyone has left", async () => {
     const owner = await adminCookie();
     const serverId = await setupServer(owner);
     await enable(owner, [serverId]);
     const a = await playerCookie(P[0]!, "Alpha");
     const b = await playerCookie(P[1]!, "Bravo");
-    expect((await play(a, "POST", "/api/practice", { option: "workshop:243702660" })).body.error).toMatch(/closed/);
+    expect((await play(a, "POST", "/api/practice", { option: "workshop:111" })).body.error).toMatch(/closed/);
 
     const current = (await admin(owner, "GET", "/api/matchmaking")).body.settings;
-    await enable(owner, [serverId], { practice: { ...current.practice, enabled: true, serverIds: [serverId] } });
+    await enable(owner, [serverId], { practice: { ...current.practice, enabled: true, serverIds: [serverId], workshop: [{ id: "111", title: "" }] } });
     let st = (await play(a, "GET", "/api/state")).body;
     expect(st.practice.enabled).toBe(true);
     expect(st.practice.options.map((o: any) => o.key)).toContain("prefire:de_mirage");
-    expect(st.practice.options.find((o: any) => o.key === "workshop:243702660").title).toBe("Aim Botz");
+    expect(st.practice.options.find((o: any) => o.key === "workshop:111").title).toBe("Aim Botz");
     // Prefire needs OpenPrefirePrac on a practice server.
     expect((await play(a, "POST", "/api/practice", { option: "prefire:de_mirage" })).body.error).toMatch(/OpenPrefirePrac/);
 
-    const res = await play(a, "POST", "/api/practice", { option: "workshop:243702660" });
+    const res = await play(a, "POST", "/api/practice", { option: "workshop:111" });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const id = res.body.id;
     await settle(async () => (await play(a, "GET", "/api/state")).body.practice.sessions[0]?.phase === "ready");
@@ -1255,7 +1255,7 @@ describe("matchmaking site", () => {
     const session = st.practice.sessions[0];
     expect(session).toMatchObject({ id, title: "Aim Botz", mine: true, phase: "ready" });
     expect(session.joinInfo.steamUrl).toMatch(/^steam:\/\/connect\/play\.example:27015\//);
-    expect(rconLog).toContain("game_type 0; game_mode 0; host_workshop_map 243702660");
+    expect(rconLog).toContain("game_type 0; game_mode 0; host_workshop_map 111");
     const file = JSON.parse(readFileSync(findFile(dir, "match.json")[0]!, "utf8"));
     expect(file).toMatchObject({ active: true, practice: true, matchId: `practice-${id}`, exec: "cs2panel_practice.cfg", players: [] });
     expect(readFileSync(findFile(dir, "cs2panel_practice.cfg")[0]!, "utf8")).toContain("mp_ignore_round_win_conditions 1");
@@ -1263,7 +1263,7 @@ describe("matchmaking site", () => {
     expect(st.practice.freeServers).toBe(0);
     expect(st.lobbies.find((l: any) => l.mode === "competitive").freeServers).toBe(0);
     // A friend picking the same practice joins that server; only the starter can end it.
-    expect((await play(b, "POST", "/api/practice", { option: "workshop:243702660" })).body.id).toBe(id);
+    expect((await play(b, "POST", "/api/practice", { option: "workshop:111" })).body.id).toBe(id);
     expect((await play(b, "POST", `/api/practice/${id}/end`)).body.error).toMatch(/Only the player who started it/);
     expect((await admin(owner, "GET", "/api/matchmaking")).body.practiceSessions).toMatchObject([{ id, title: "Aim Botz", startedBy: "Alpha" }]);
 
@@ -1291,7 +1291,7 @@ describe("matchmaking site", () => {
       .prepare("INSERT INTO plugin_installs (server_id, plugin_id, name, version, asset) VALUES (?, 'openprefireprac', 'OpenPrefirePrac', 'dev', 'x')")
       .run(prefire);
     const current = (await admin(owner, "GET", "/api/matchmaking")).body.settings;
-    await enable(owner, [plain], { practice: { ...current.practice, enabled: true, serverIds: [plain, prefire] } });
+    await enable(owner, [plain], { practice: { ...current.practice, enabled: true, serverIds: [plain, prefire], workshop: [{ id: "111", title: "" }] } });
     const a = await playerCookie(P[0]!, "Alpha");
     const { id } = (await play(a, "POST", "/api/practice", { option: "prefire:de_mirage" })).body;
     await settle(async () => (await play(a, "GET", "/api/state")).body.practice.sessions[0]?.phase === "ready");
@@ -1301,7 +1301,7 @@ describe("matchmaking site", () => {
     // The lobby's own server stays free for matches.
     expect(st.lobbies.find((l: any) => l.mode === "competitive").freeServers).toBe(1);
     // One practice of your own at a time.
-    expect((await play(a, "POST", "/api/practice", { option: "workshop:243702660" })).body.error).toMatch(/already have Prefire: Mirage going/);
+    expect((await play(a, "POST", "/api/practice", { option: "workshop:111" })).body.error).toMatch(/already have Prefire: Mirage going/);
     expect((await play(a, "POST", `/api/practice/${id}/end`)).status).toBe(200);
     await settle();
     expect((await play(a, "GET", "/api/state")).body.practice.sessions[0]).toMatchObject({ phase: "ended", status: "Ended by the player who started it." });
