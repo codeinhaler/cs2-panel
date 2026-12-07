@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { DiscordBotPanel } from "./DiscordBot";
 import { PREFIRE_MAPS, api, type MatchmakingInfo, type MatchmakingSettings, type MapImagesInfo, type MmPractice, type MmRating, type MmScoreRow } from "../api";
@@ -909,8 +909,12 @@ const PREFIRE_LABEL = (m: string) => {
 
 function PracticeSettings({ info, value, manage, onChange }: { info: MatchmakingInfo; value: MmPractice; manage: boolean; onChange: (v: MmPractice) => void }) {
   const [ws, setWs] = useState("");
+  const [installing, setInstalling] = useState(false);
+  const { can } = useApp();
+  const canInstall = can("plugins.manage");
   const set = <K extends keyof MmPractice>(k: K, v: MmPractice[K]) => onChange({ ...value, [k]: v });
   const picked = info.servers.filter((s) => value.serverIds.includes(s.id));
+  const missing = picked.filter((s) => !s.hasPrefire);
   const noPrefire = value.prefire.length > 0 && picked.length > 0 && !picked.some((s) => s.hasPrefire);
   const addWorkshop = () => {
     const id = /(\d{3,20})/.exec(ws)?.[1];
@@ -965,9 +969,18 @@ function PracticeSettings({ info, value, manage, onChange }: { info: Matchmaking
       </div>
       {noPrefire && (
         <p className="notice warn" style={{ marginTop: 10 }}>
-          None of these servers has OpenPrefirePrac, so prefire won't start. Install it on a server's Plugins tab.
+          None of these servers has OpenPrefirePrac, so prefire won't start.
         </p>
       )}
+      {canInstall && value.prefire.length > 0 && missing.length > 0 && (
+        <div className="row-actions" style={{ marginTop: 10 }}>
+          <button type="button" className="btn small primary" onClick={() => setInstalling(true)}>
+            Install OpenPrefirePrac…
+          </button>
+          <span className="hint">{missing.length === 1 ? "1 ticked server doesn't" : `${missing.length} ticked servers don't`} have it.</span>
+        </div>
+      )}
+      {installing && <InstallPrefireDialog info={info} preselect={missing.map((s) => s.id)} onClose={() => setInstalling(false)} />}
 
       <h3 style={{ margin: "18px 0 6px" }}>Prefire routes</h3>
       <p className="hint" style={{ marginTop: 0 }}>
@@ -1033,6 +1046,69 @@ function PracticeSettings({ info, value, manage, onChange }: { info: Matchmaking
         <small>Run after the map loads (the map is started in Casual). Prefire sets itself up and doesn't use it.</small>
       </label>
     </div>
+  );
+}
+
+/** Installs OpenPrefirePrac on servers through the shared plugin queue. */
+function InstallPrefireDialog({ info, preselect, onClose }: { info: MatchmakingInfo; preselect: number[]; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const { busy, run } = useAction();
+  const [ids, setIds] = useState<number[]>(preselect);
+  const [waitEmpty, setWaitEmpty] = useState(true);
+  useEffect(() => ref.current?.showModal(), []);
+  const candidates = info.servers.filter((s) => !info.settings.casual.serverIds.includes(s.id));
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await run(
+      () => api.queuePlugin("openprefireprac", ids, "install", waitEmpty),
+      waitEmpty ? "Queued: each server gets it when it's empty. Follow it under Shared plugins." : "Queued: installing now. Follow it under Shared plugins.",
+    );
+    if (ok) ref.current?.close();
+  };
+  return (
+    <dialog ref={ref} onClose={onClose}>
+      <form onSubmit={(e) => void submit(e)}>
+        <h2>Install OpenPrefirePrac</h2>
+        <p className="hint">
+          Prefire routes for the site's Practice. CounterStrikeSharp and Metamod are installed with it where they're missing. Installing restarts a running
+          server.
+        </p>
+        <div className="exec-list">
+          {candidates.map((s) => (
+            <label key={s.id} className="check">
+              <input
+                type="checkbox"
+                checked={ids.includes(s.id)}
+                disabled={s.hasPrefire}
+                onChange={(e) => setIds(e.target.checked ? [...ids, s.id] : ids.filter((x) => x !== s.id))}
+              />
+              <span>
+                {s.name} {s.hasPrefire && <span className="hint">already has it</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+        <fieldset className="choice-list" style={{ marginTop: 12 }}>
+          <legend className="visually-hidden">When</legend>
+          <label className="choice">
+            <input type="radio" checked={waitEmpty} onChange={() => setWaitEmpty(true)} />
+            <span>When the server is empty (nobody on it, no match or practice)</span>
+          </label>
+          <label className="choice">
+            <input type="radio" checked={!waitEmpty} onChange={() => setWaitEmpty(false)} />
+            <span>Right away (running servers restart; players are dropped)</span>
+          </label>
+        </fieldset>
+        <div className="dialog-actions">
+          <button type="button" className="btn ghost" onClick={() => ref.current?.close()}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy || ids.length === 0}>
+            Install on {ids.length || "…"}
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
