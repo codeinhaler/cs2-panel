@@ -7,7 +7,6 @@ import { ConsoleTab } from "./server/Console";
 import { SettingsTab } from "./server/Settings";
 import { PluginsTab } from "./server/Plugins";
 import { PlayersTab } from "./server/Players";
-import { ModerationTab } from "./server/Moderation";
 import { CommandsTab } from "./server/Commands";
 import { ServerCharts } from "../components/ServerCharts";
 import { ServerAlerts } from "../components/ServerAlerts";
@@ -72,11 +71,6 @@ export function ServerPage() {
         <NavLink to={`/servers/${id}/settings`} className="tab">
           Settings
         </NavLink>
-        {data.pluginPages.map((p) => (
-          <NavLink key={p.pluginId} to={`/servers/${id}/plugin/${p.pluginId}`} className="tab tab-plugin" title={`Provided by the ${p.label} plugin`}>
-            {p.label}
-          </NavLink>
-        ))}
       </nav>
 
       <Routes>
@@ -93,9 +87,6 @@ export function ServerPage() {
         <Route path="plugins" element={<PluginsTab server={s} />} />
         <Route path="commands" element={<CommandsTab server={s} onChanged={() => void refresh()} />} />
         <Route path="players" element={<PlayersTab server={s} bridge={data.bridge} />} />
-        {data.pluginPages.map((p) => (
-          <Route key={p.pluginId} path={`plugin/${p.pluginId}`} element={<ModerationTab server={s} label={p.label} />} />
-        ))}
         <Route path="settings" element={<SettingsTab key={`${s.id}-${data.gslt ?? ""}`} server={s} detail={data} onSaved={() => void refresh()} />} />
       </Routes>
     </>

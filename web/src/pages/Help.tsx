@@ -90,7 +90,7 @@ const SECTIONS: Section[] = [
       },
       {
         term: "Plugins",
-        text: "Install and update Metamod, CounterStrikeSharp and plugins such as CS2-SimpleAdmin and the CS2 Panel Bridge. Loaded plugins shows what actually loaded. The bridge updates itself; others are updated by hand here. In-game admins and the change-map menu come from SimpleAdmin.",
+        text: "Install and update Metamod, CounterStrikeSharp and plugins such as CS2-SimpleAdmin and the CS2 Panel Bridge. Loaded plugins shows what actually loaded. The bridge updates itself; others are updated by hand here, or on several servers at once under Shared plugins. In-game admins and the change-map menu are under In-game admins.",
       },
       {
         term: "Settings",
