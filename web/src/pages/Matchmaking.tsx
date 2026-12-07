@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { DiscordBotPanel } from "./DiscordBot";
 import { PREFIRE_MAPS, api, type MatchmakingInfo, type MatchmakingSettings, type MapImagesInfo, type MmPractice, type MmRating, type MmScoreRow } from "../api";
@@ -1057,17 +1058,17 @@ function InstallPrefireDialog({ info, preselect, onClose }: { info: MatchmakingI
   const [waitEmpty, setWaitEmpty] = useState(true);
   useEffect(() => ref.current?.showModal(), []);
   const candidates = info.servers.filter((s) => !info.settings.casual.serverIds.includes(s.id));
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // The dialog sits in document.body (not inside the settings form, where a nested form would submit the page).
+  const submit = async () => {
     const ok = await run(
       () => api.queuePlugin("openprefireprac", ids, "install", waitEmpty),
       waitEmpty ? "Queued: each server gets it when it's empty. Follow it under Shared plugins." : "Queued: installing now. Follow it under Shared plugins.",
     );
     if (ok) ref.current?.close();
   };
-  return (
+  return createPortal(
     <dialog ref={ref} onClose={onClose}>
-      <form onSubmit={(e) => void submit(e)}>
+      <div>
         <h2>Install OpenPrefirePrac</h2>
         <p className="hint">
           Prefire routes for the site's Practice. CounterStrikeSharp and Metamod are installed with it where they're missing. Installing restarts a running
@@ -1103,12 +1104,13 @@ function InstallPrefireDialog({ info, preselect, onClose }: { info: MatchmakingI
           <button type="button" className="btn ghost" onClick={() => ref.current?.close()}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || ids.length === 0}>
+          <button type="button" className="btn primary" disabled={busy || ids.length === 0} onClick={() => void submit()}>
             Install on {ids.length || "…"}
           </button>
         </div>
-      </form>
-    </dialog>
+      </div>
+    </dialog>,
+    document.body,
   );
 }
 
