@@ -66,6 +66,18 @@ const readCfg = async (c: string, id: number, file: string) =>
   (await call(c, "GET", `/api/servers/${id}/configs/file?path=${encodeURIComponent(`cfg/${file}`)}`)).body.content as string | null;
 
 describe("backups", () => {
+  it("leaves the server stopped when a restore fails", async () => {
+    const c = await login();
+    const s = await newServer(c);
+    await call(c, "POST", `/api/servers/${s.id}/start`, {});
+    const made = await call(c, "POST", `/api/servers/${s.id}/backups`, {});
+    expect((await host.serviceStatus(s.slug)).state).toBe("active");
+    host.restoreServer = async () => { throw new Error("restore failed"); };
+    const r = await call(c, "POST", "/api/backups/restore", { id: made.body.backup.id });
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect((await host.serviceStatus(s.slug)).state).toBe("inactive");
+  });
+
   it("backs up a server's files and what the panel knows about it, and restores them", async () => {
     const c = await login();
     const s = await newServer(c);
@@ -131,6 +143,15 @@ describe("backups", () => {
     expect((await call(c, "DELETE", `/api/backups?id=${encodeURIComponent(b.id)}`)).status).toBe(200);
     expect((await call(c, "GET", "/api/backups")).body.backups).toEqual([]);
     expect(readdirSync(path.join(dir, "cs2/backups/servers", s.slug))).toEqual([]);
+  });
+
+  it("retains a database and server backup separately for a server named Panel", async () => {
+    const c = await login();
+    expect((await newServer(c, "Panel")).slug).toBe("panel");
+    const settings = await call(c, "PUT", "/api/backups/settings", { enabled: true, time: "04:30", keep: 1 });
+    expect(settings.status).toBe(200);
+    await app.services.backups.tick(new Date(2027, 0, 1, 4, 30));
+    expect((await app.services.backups.list()).map((b) => b.kind).sort()).toEqual(["panel", "server"]);
   });
 
   it("makes nightly backups at the set time and keeps the newest few", async () => {

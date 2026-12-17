@@ -173,6 +173,15 @@ function installSimpleAdmin(serverId: number, slug: string) {
 }
 
 describe("players without plugins", () => {
+  it("treats a missing status reply on a running server as an unknown player count", async () => {
+    const s = await runningServer(await login());
+    online = "";
+    const view = await app.services.players.live(s.id);
+    expect(view.running).toBe(true);
+    expect(view.error).toBeTruthy();
+    expect(app.services.players.recentCounts(s.id)).toBeNull();
+  });
+
   it("lists players and kicks one; moderators may kick, history is kept", async () => {
     const c = await login();
     await call(c, "POST", "/api/users", { steam: MOD, role: "moderator" });

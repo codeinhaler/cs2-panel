@@ -125,6 +125,7 @@ export function PlayersTab({ server, bridge }: { server: Server; bridge: boolean
             <h2>Bans</h2>
             <p className="hint" style={{ margin: "4px 0 0" }}>
               One list for all your servers. Banned players are kicked as soon as they join.
+              {coverage && coverage.pending.length > 0 && <> Ban sync unconfirmed on {coverage.pending.join(", ")}.</>}
               {coverage && coverage.missing.length > 0 && <> Not enforced on {coverage.missing.map((s) => s.name).join(", ")} (no bridge plugin).</>}
             </p>
           </div>
@@ -242,6 +243,7 @@ export function PlayersTab({ server, bridge }: { server: Server; bridge: boolean
 }
 
 function coverageNote(c: BanCoverage): string | null {
+  if (c.pending.length) return " Ban sync unconfirmed on " + c.pending.join(", ") + ".";
   if (c.missing.length === 0) return null;
   return ` Not enforced on ${c.missing.map((s) => s.name).join(", ")}.`;
 }

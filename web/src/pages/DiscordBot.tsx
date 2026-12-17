@@ -235,7 +235,7 @@ export function DiscordBotPanel() {
         <label className="check">
           <input type="checkbox" checked={form.orphanCleanup} onChange={(e) => set("orphanCleanup", e.target.checked)} disabled={!manage || !temporary} />
           <span>
-            Remove leftover temporary channels{" "}
+            Report possible leftover channels for manual review{" "}
             <span className="hint">· panel-named channels in the category from matches that aren't running, older than 10 minutes</span>
           </span>
         </label>

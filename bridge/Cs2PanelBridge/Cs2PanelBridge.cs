@@ -34,7 +34,7 @@ namespace Cs2PanelBridge;
 public partial class Cs2PanelBridge : BasePlugin
 {
     public override string ModuleName => "CS2 Panel Bridge";
-    public override string ModuleVersion => "1.14.0";
+    public override string ModuleVersion => "1.14.1";
     public override string ModuleAuthor => "cs2-panel";
     public override string ModuleDescription => "Enforces cs2-panel bans, locks matchmaking matches and reports players to the panel.";
 
@@ -762,12 +762,16 @@ public partial class Cs2PanelBridge : BasePlugin
         if (_match == null || _matchOver || _countdown || !IsWarmup()) return;
         var ready = MatchPlayersOnline().Count(p => (CsTeam)p.TeamNum is CsTeam.Terrorist or CsTeam.CounterTerrorist);
         if (ready < _matchPlayers.Count) return;
+        var matchId = _match.MatchId;
         _countdown = true;
         Server.PrintToChatAll($" All {ready} players are here. The match starts in 10 seconds.");
         AddTimer(10.0f, () =>
         {
+            if (_match == null || _match.MatchId != matchId) return;
             _countdown = false;
-            if (_match != null && IsWarmup()) Server.ExecuteCommand("mp_warmup_pausetimer 0; mp_warmup_end");
+            if (_matchOver || !IsWarmup()) return;
+            if (MatchPlayersOnline().Count(p => (CsTeam)p.TeamNum is CsTeam.Terrorist or CsTeam.CounterTerrorist) < _matchPlayers.Count) return;
+            Server.ExecuteCommand("mp_warmup_pausetimer 0; mp_warmup_end");
         });
     }
 
@@ -842,7 +846,7 @@ public partial class Cs2PanelBridge : BasePlugin
         {
             // Keep the previous list rather than letting everyone in.
             Logger.LogError(e, "cs2panel: could not read {File}", BansFile);
-            return _bans.Count;
+            return -1;
         }
     }
 

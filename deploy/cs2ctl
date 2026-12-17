@@ -153,7 +153,7 @@ case "$verb" in
     dir="$BACKUP_DIR/servers/$slug"
     stamp="$(date +%Y%m%d-%H%M%S)"
     # Each run packs into its own temporary file, removed if anything fails.
-    tmp="$(mktemp --suffix=.part "$dir/.$slug-$stamp.XXXXXX")"
+    tmp="$(mktemp "$dir/.$slug-$stamp.part.XXXXXX")"
     trap 'rm -f "$tmp"' EXIT
     # The server's own layer only (everything that differs from the shared install).
     # Workshop downloads come back by themselves: CS2 keeps them under steamapps/workshop (older
@@ -186,18 +186,27 @@ case "$verb" in
     [[ -f "$src" ]] || die "backup $file not found"
     mountpoint -q "$INSTANCES_DIR/$slug/merged" && die "overlay for $slug is mounted; stop the server first"
     [[ -d "$INSTANCES_DIR/$slug" ]] || die "no server $slug"
-    # Keep what was there, just in case, next to deleted servers.
+    # Extract into a fresh sibling before touching the current instance.
+    instance="$INSTANCES_DIR/$slug"
+    stage="$(mktemp -d "$instance/.restore.XXXXXXXX")"
+    trap 'rm -rf --one-file-system "${stage:?}"' EXIT
+    chown "$GAME_USER:$GAME_USER" "$stage"
+    chmod 2775 "$stage"
+    runuser -u "$GAME_USER" -- tar --extract --gzip --preserve-permissions --no-same-owner --file - -C "$stage" \
+      --exclude='*/configs/plugins/Cs2PanelBridge/admins.json' --exclude='*/configs/plugins/Cs2PanelBridge/match.json' < "$src"
     install -d -o "$GAME_USER" -g "$GAME_USER" -m 2775 "$DELETED_DIR"
-    if [[ -d "$INSTANCES_DIR/$slug/upper" ]]; then
-      mv "$INSTANCES_DIR/$slug/upper" "$DELETED_DIR/$slug-before-restore-$(date +%Y%m%d-%H%M%S)"
+    previous="$(mktemp -d "$DELETED_DIR/$slug-before-restore-XXXXXXXX")"
+    mountpoint -q "$instance/merged" && die "overlay remounted during restore"
+    rm -rf --one-file-system "${instance:?}/work"
+    install -d -m 0755 "$instance/work"
+    if [[ -d "$instance/upper" ]]; then
+      mv -T "$instance/upper" "$previous/upper"
     fi
-    install -d -o "$GAME_USER" -g "$GAME_USER" -m 2775 "$INSTANCES_DIR/$slug/upper"
-    # Extract as the game user, not root: a symlink planted in a server's files can then
-    # never make tar write outside the server's folder. The game user owns these files anyway.
-    runuser -u "$GAME_USER" -- tar --extract --gzip --preserve-permissions --no-same-owner --file - -C "$INSTANCES_DIR/$slug/upper" < "$src"
-    # OverlayFS keeps internal state in work/; start it fresh for the new upper layer.
-    rm -rf --one-file-system "${INSTANCES_DIR:?}/$slug/work"
-    install -d -m 0755 "$INSTANCES_DIR/$slug/work"
+    if ! mv -T "$stage" "$instance/upper"; then
+      if [[ -d "$previous/upper" ]]; then mv -T "$previous/upper" "$instance/upper"; fi
+      die "could not publish restored files"
+    fi
+    trap - EXIT
     echo "restored $slug from $file"
     ;;
 

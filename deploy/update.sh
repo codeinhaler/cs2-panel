@@ -50,7 +50,30 @@ install_runtime_deps
 
 log "Backing up the database"
 DB=/var/lib/cs2-panel/panel.db
-[[ -f "$DB" ]] && runuser -u cs2panel -- cp "$DB" "$DB.pre-update"
+if [[ -f "$DB" ]]; then
+  # Include committed WAL pages and keep the last good snapshot on failure.
+  runuser -u cs2panel -- "$PANEL_DIR/node/bin/node" --input-type=module - "$DB" <<'NODE'
+import { DatabaseSync } from "node:sqlite";
+import { renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+process.umask(0o077);
+const file = process.argv[2];
+const tmp = file + ".snapshot-" + randomUUID();
+try {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=10000");
+  db.prepare("VACUUM INTO ?").run(tmp);
+  db.close();
+  const copy = new DatabaseSync(tmp, { readOnly: true });
+  const result = copy.prepare("PRAGMA quick_check").get();
+  copy.close();
+  if (result.quick_check !== "ok") throw new Error("Database snapshot failed verification");
+  renameSync(tmp, file + ".pre-update");
+} finally {
+  rmSync(tmp, { force: true });
+}
+NODE
+fi
 
 log "Installing"
 systemctl stop cs2-panel.service

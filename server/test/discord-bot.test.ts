@@ -376,7 +376,15 @@ describe("Discord bot: moving players", () => {
     expect(discord.voice.get(DISC[0]!)).toBe(T1);
   });
 
-  it("after a restart: closes ended matches and removes leftover panel channels, but nothing else", async () => {
+  it("keeps a configured voice channel whose name resembles a temporary one", async () => {
+    const bot = makeBot();
+    await bot.save(base, 1);
+    discord.channels.set(DUEL, { id: DUEL, name: "1v1 #6", type: 2, parent_id: CATEGORY });
+    await bot.reconcile();
+    expect(discord.channels.has(DUEL)).toBe(true);
+  });
+
+  it("after a restart: closes ended matches and leaves untracked channels for manual review", async () => {
     let bot = makeBot();
     await bot.save({ ...base, teamMode: "temporary" }, 1);
     player(bot, 0);
@@ -397,7 +405,7 @@ describe("Discord bot: moving players", () => {
     bot = makeBot();
     await bot.reconcile();
     expect(discord.voice.get(DISC[0]!)).toBe(WAIT);
-    expect(discord.channels.has(old)).toBe(false);
+    expect(discord.channels.has(old)).toBe(true);
     expect([fresh, running, theirs].every((c) => discord.channels.has(c))).toBe(true);
     expect(discord.made().filter((c) => c.name === "Match #42 · Team 1")).toHaveLength(0);
   });

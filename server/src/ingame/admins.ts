@@ -21,7 +21,7 @@ export const INGAME_PERMS = [
   { id: "map", label: "Change the map", hint: "Pick from the server's maps, built-in and Workshop." },
   { id: "restart", label: "Restart the game", hint: "mp_restartgame: scores back to 0." },
   { id: "kick", label: "Kick players", hint: "Pick a player from the list." },
-  { id: "cvar", label: "Change server settings", hint: "!panel cvar <name> <value> in chat." },
+  { id: "cvar", label: "Change server settings", hint: "Use !panel cvar for mp_roundtime (1–60), mp_freezetime (0–60) or mp_buytime (0–600)." },
   { id: "rcon", label: "Run any console command", hint: "!panel rcon <command> in chat. Full control: only for people you trust completely." },
   {
     id: "interrupt",
@@ -277,8 +277,8 @@ export class InGameAdmins {
   // ------------------------------------------------------------- what the bridge gets
 
   /** The people who may use the menu on this server, with their permissions (both lists merged for someone on both). */
-  adminsFor(serverId: number): { steamId: string; name: string; role: string; perms: InGamePerm[]; expiresAt: string | null }[] {
-    const out = new Map<string, { steamId: string; name: string; role: string; perms: InGamePerm[]; expiresAt: string | null }>();
+  adminsFor(serverId: number) {
+    const out = new Map<string, { steamId: string; name: string; role: string; perms: InGamePerm[]; expiresAt: string | null; grants?: { perms: InGamePerm[]; expiresAt: string | null }[] }>();
     const roles = new Map(this.roles().map((r) => [r.id, r]));
     for (const a of this.list()) {
       if (a.expired || (a.serverId !== null && a.serverId !== serverId)) continue;
@@ -287,10 +287,14 @@ export class InGameAdmins {
       if (!had) {
         out.set(a.steamId, { steamId: a.steamId, name: a.name, role: a.roleName, perms: [...perms], expiresAt: a.expiresAt });
       } else {
+        if (had.expiresAt !== a.expiresAt) {
+          had.grants ??= [{ perms: had.perms, expiresAt: had.expiresAt }];
+          had.grants.push({ perms, expiresAt: a.expiresAt });
+          // Older bridges only understand one expiry. Fail closed at the first one.
+          if (!had.expiresAt || (a.expiresAt && a.expiresAt < had.expiresAt)) had.expiresAt = a.expiresAt;
+        }
         had.perms = PERM_IDS.filter((p) => had.perms.includes(p as InGamePerm) || perms.includes(p as InGamePerm)) as InGamePerm[];
         if (a.serverId !== null) had.role = a.roleName;
-        // The later of the two end dates (none = none).
-        had.expiresAt = !had.expiresAt || !a.expiresAt ? null : had.expiresAt > a.expiresAt ? had.expiresAt : a.expiresAt;
       }
     }
     return [...out.values()];
@@ -323,7 +327,7 @@ export class InGameAdmins {
   async writeFor(s: ServerRecord): Promise<boolean> {
     if (!this.d.hasBridge(s.id)) return false;
     const content = await this.fileContent(s);
-    if (this.written.get(s.id) === content) return false;
+    // Restore and plugin replacement can change disk without changing the cache.
     const file = path.join(await this.d.files.liveDir(s.slug), "game", "csgo", ADMINS_FILE);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o2775 });
     await writeAtomic(file, content, 0o664);
@@ -388,7 +392,7 @@ export class InGameAdmins {
         steamId: a.steamId,
         name: a.name,
         action: a.action,
-        ...(a.detail ? { detail: a.detail } : {}),
+        ...(a.detail && !["rcon", "cvar"].includes(a.action) ? { detail: a.detail } : {}),
         ...(a.match ? { duringMatch: true } : {}),
       });
     }

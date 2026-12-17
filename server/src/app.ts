@@ -323,12 +323,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       return info.status === "ok" ? info.title : null;
     },
   });
-  servers.beforeStart.push((s) =>
-    ingame.writeFor(s).then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
+  servers.beforeStart.push(async (s) => {
+    await ingame.writeFor(s);
+    await matchmaking.resetIdleFile(s);
+  });
   plugins.afterApply.push((s, ids) =>
     ids.includes(BRIDGE_ID)
       ? ingame.writeFor(s).then(
@@ -337,6 +335,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
         )
       : Promise.resolve(),
   );
+  bans.onBan = (steamId) => {
+    mmPlayers.destroySessionsFor(steamId);
+    matchmaking.removeFromLobby(steamId);
+  };
   const publicSite = new PublicSite(
     (https) =>
       buildPublicApp({
@@ -422,6 +424,11 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     return reply.status(500).send({ error: "Something went wrong on the server. Check the panel's log." });
   });
 
+  const consoles = new Set<{ userId: number; token: string; close: () => void }>();
+  const closeConsoles = (matches: (entry: { userId: number; token: string }) => boolean) => {
+    for (const entry of consoles) if (matches(entry)) entry.close();
+  };
+
   // ------------------------------------------------------------- auth routes
 
   app.get("/api/auth/steam", async (req, reply) => reply.redirect(buildLoginUrl(baseUrl(req))));
@@ -458,6 +465,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
 
   app.post("/api/auth/logout", async (req, reply) => {
     sessions.destroy(req.cookies[SESSION_COOKIE]);
+    closeConsoles((entry) => entry.token === req.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return { ok: true };
   });
@@ -506,6 +514,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     if (target.role === "owner") throw badRequest("The Owner account can't be changed here.");
     users.update(id, body);
     if (body.disabled) sessions.destroyAllFor(id);
+    if (body.disabled || body.role) closeConsoles((entry) => entry.userId === id);
     audit.record(me.id, "user.update", null, { steamId: target.steamId, name: target.displayName, ...body });
     return { user: users.byId(id) };
   });
@@ -517,6 +526,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     if (!target) throw notFound("User not found.");
     if (target.role === "owner") throw badRequest("The Owner account can't be removed.");
     users.remove(id);
+    closeConsoles((entry) => entry.userId === id);
     audit.record(me.id, "user.remove", null, { steamId: target.steamId, name: target.displayName });
     return { ok: true };
   });
@@ -567,8 +577,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   app.get("/api/presets", async (req) => {
-    requirePerm(req, "view");
-    return { presets: presets.list() };
+    const user = requirePerm(req, "view");
+    const list = presets.list();
+    return { presets: can(user.role, "config.edit") ? list : list.map((p) => ({ ...p, configFiles: {} })) };
   });
 
   app.post("/api/presets", async (req) => {
@@ -730,8 +741,10 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   // ------------------------------------------------------------- servers
 
   app.get("/api/servers", async (req) => {
-    requirePerm(req, "view");
-    return { servers: await servers.list() };
+    const user = requirePerm(req, "view");
+    const list = await servers.list();
+    if (!can(user.role, "server.manage")) for (const s of list) s.password = s.password ? "••••" : "";
+    return { servers: list };
   });
 
   app.get("/api/servers/:id", async (req) => {
@@ -779,6 +792,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
     const user = requirePerm(req, "server.delete");
     const { id } = idParam.parse(req.params);
     const { confirm } = z.object({ confirm: z.string() }).parse(req.body ?? {});
+    if (matchmaking.inUse(id)) throw badRequest("End the match or practice and finish cleanup before deleting this server.");
     await servers.delete(id, confirm, actorOf(user));
     return { ok: true };
   });
@@ -907,10 +921,23 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   // Live console: journald output streamed over a WebSocket.
   app.get("/api/servers/:id/console", { websocket: true }, (socket, req) => {
     let stream: { stop(): void } | null = null;
+    const token = req.cookies[SESSION_COOKIE];
+    if (!token || req.headers.origin !== baseUrl(req)) return socket.close(1008, "Invalid console session");
     try {
-      requirePerm(req, "view");
+      const user = requirePerm(req, "view");
       const { id } = idParam.parse(req.params);
       const s = servers.require(id);
+      const entry = { userId: user.id, token, close: () => socket.close(1008, "Session ended") };
+      consoles.add(entry);
+      const timer = setInterval(() => {
+        if (sessions.resolve(token, false) !== user.id) entry.close();
+      }, 15_000);
+      timer.unref();
+      socket.once("close", () => {
+        clearInterval(timer);
+        consoles.delete(entry);
+        stream?.stop();
+      });
       stream = host.followLogs(s.slug, 300, (line) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "log", line }));
       });
@@ -919,19 +946,18 @@ export async function buildApp(deps: AppDeps): Promise<App> {
       socket.close();
       return;
     }
-    socket.on("close", () => stream?.stop());
   });
 
   // ------------------------------------------------------------- config files
 
   app.get("/api/servers/:id/configs", async (req) => {
-    requirePerm(req, "view");
+    requirePerm(req, "config.edit");
     const { id } = idParam.parse(req.params);
     return { files: await configs.list(servers.require(id)) };
   });
 
   app.get("/api/servers/:id/configs/file", async (req) => {
-    requirePerm(req, "view");
+    requirePerm(req, "config.edit");
     const { id } = idParam.parse(req.params);
     const { path: p } = z.object({ path: z.string() }).parse(req.query);
     return configs.read(servers.require(id), p);
@@ -966,7 +992,7 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   });
 
   app.get("/api/servers/:id/configs/revisions/:revId", async (req) => {
-    requirePerm(req, "view");
+    requirePerm(req, "config.edit");
     const { id, revId } = z.object({ id: z.coerce.number().int(), revId: z.coerce.number().int() }).parse(req.params);
     servers.require(id);
     return configs.revisionContent(id, revId);
@@ -1475,9 +1501,9 @@ export async function buildApp(deps: AppDeps): Promise<App> {
   // ---------------------------------------------------------- shared settings
 
   app.get("/api/shared", async (req) => {
-    requirePerm(req, "view");
+    const user = requirePerm(req, "view");
     return {
-      shared: shared.get(),
+      shared: can(user.role, "config.edit") ? shared.get() : { ...shared.get(), cvars: "" },
       preview: servers.listRecords().map((s) => ({ id: s.id, name: s.name, hostname: shared.hostnameFor(s), uses: shared.uses(s.id) })),
     };
   });

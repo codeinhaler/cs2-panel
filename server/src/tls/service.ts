@@ -163,17 +163,19 @@ export class TlsService {
   saveHttps(raw: unknown, cloudflareToken: string | null | undefined, actorId: number): void {
     const next = HttpsSettingsSchema.parse(raw);
     if (next.enabled && (!next.domain || !next.email)) throw badRequest("Fill in the domain and email before switching HTTPS on.");
-    this.d.settings.set("tls.https", next);
-    if (cloudflareToken !== undefined) {
-      const t = cloudflareToken?.trim() || null;
-      if (t && !/^[\w-]{20,200}$/.test(t)) throw badRequest("That doesn't look like a Cloudflare API token.");
-      this.d.settings.set("tls.cloudflareToken", this.d.box.sealOptional(t));
-    }
-    this.d.audit.record(actorId, "tls.settings", null, {
-      enabled: next.enabled,
-      domain: next.domain,
-      staging: next.staging,
-      ...(cloudflareToken !== undefined ? { cloudflareToken: cloudflareToken ? "changed" : "removed" } : {}),
+    this.d.settings.transaction(() => {
+      this.d.settings.set("tls.https", next);
+      if (cloudflareToken !== undefined) {
+        const t = cloudflareToken?.trim() || null;
+        if (t && !/^[\w-]{20,200}$/.test(t)) throw badRequest("That doesn't look like a Cloudflare API token.");
+        this.d.settings.set("tls.cloudflareToken", this.d.box.sealOptional(t));
+      }
+      this.d.audit.record(actorId, "tls.settings", null, {
+        enabled: next.enabled,
+        domain: next.domain,
+        staging: next.staging,
+        ...(cloudflareToken !== undefined ? { cloudflareToken: cloudflareToken ? "changed" : "removed" } : {}),
+      });
     });
   }
 

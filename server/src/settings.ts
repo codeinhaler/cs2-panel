@@ -1,4 +1,4 @@
-import type { Db } from "./db.js";
+import { tx, type Db } from "./db.js";
 
 /** Panel-wide settings, stored as JSON in the settings table. */
 export class Settings {
@@ -12,6 +12,10 @@ export class Settings {
     } catch {
       return fallback;
     }
+  }
+
+  transaction(fn: () => void): void {
+    tx(this.db, fn);
   }
 
   set(key: string, value: unknown): void {

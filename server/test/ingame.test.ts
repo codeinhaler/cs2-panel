@@ -192,6 +192,39 @@ describe("in-game admins", () => {
     expect(rconLog).toEqual(["cs2panel_actions"]);
   });
 
+  it("regenerates roles after restore even when the expected content is cached", async () => {
+    const c = await login();
+    const s = await newServer(c, "One", 27015);
+    const grant = await call(c, "POST", "/api/ingame/admins", { steam: ALICE, name: "Alice", roleId: 1, serverId: null });
+    expect(grant.status).toBe(200);
+    await app.services.ingame.sync();
+    expect(adminsFile(s.slug).admins).toHaveLength(1);
+    const backup = (await call(c, "POST", `/api/servers/${s.id}/backups`, {})).body.backup;
+    const admin = (await call(c, "GET", "/api/ingame")).body.admins[0];
+    expect((await call(c, "DELETE", `/api/ingame/admins/${admin.id}`)).status).toBe(200);
+    await app.services.ingame.sync();
+    expect(adminsFile(s.slug).admins).toHaveLength(0);
+    expect((await call(c, "POST", "/api/backups/restore", { id: backup.id })).status).toBe(200);
+    expect((await call(c, "POST", `/api/servers/${s.id}/start`, {})).status).toBe(200);
+    await app.services.ingame.sync();
+    expect((await call(c, "GET", "/api/ingame")).body.admins).toHaveLength(0);
+    expect(adminsFile(s.slug).admins).toHaveLength(0);
+  });
+
+  it("preserves temporary grant expiry and protects the generated permissions file", async () => {
+    const c = await login();
+    const s = await newServer(c, "One", 27015);
+    const expiresAt = "2099-01-01T00:00:00Z";
+    await call(c, "POST", "/api/ingame/admins", { steam: ALICE, name: "Alice", roleId: 1, serverId: null });
+    await call(c, "POST", "/api/ingame/admins", { steam: ALICE, name: "Alice", roleId: 3, serverId: s.id, expiresAt });
+    await app.services.ingame.sync();
+    const a = adminsFile(s.slug).admins[0];
+    expect(a.grants).toEqual(expect.arrayContaining([{ perms: ["map"], expiresAt: null }, expect.objectContaining({ expiresAt })]));
+    expect(a.expiresAt).toBe(expiresAt);
+    const path = "addons/counterstrikesharp/configs/plugins/Cs2PanelBridge/admins.json";
+    expect((await call(c, "PUT", "/api/servers/" + s.id + "/configs/file", { path, content: "{}" })).status).toBe(400);
+  });
+
   it("names maps and reads the bridge's actions", () => {
     expect(builtInTitle("de_dust2")).toBe("Dust2");
     expect(builtInTitle("ar_baggage")).toBe("Baggage");

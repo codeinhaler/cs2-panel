@@ -21,6 +21,21 @@ if (config.dev) {
 
 const { fastify, services } = await buildApp({ config, db, host });
 services.players.startPolling();
+let syncingBans = false;
+async function refreshBans(initial = false) {
+  if (syncingBans) return;
+  syncingBans = true;
+  try {
+    if (initial) await services.bans.pushChanges();
+    else await services.bans.retryPending();
+  } catch (error) {
+    fastify.log.error(error, "Could not synchronize bans");
+  } finally {
+    syncingBans = false;
+  }
+}
+void refreshBans(true);
+const banTimer = setInterval(() => void refreshBans(), 60_000).unref();
 services.automation.start();
 await services.matchmaking.recover();
 // Discord bot: check the connection, close sessions and channels of matches that ended while the panel was down.
@@ -34,6 +49,7 @@ services.ingame.start();
 services.pluginQueue.start();
 
 const shutdown = async () => {
+  clearInterval(banTimer);
   services.players.stopPolling();
   services.automation.stop();
   services.matchmaking.stop();

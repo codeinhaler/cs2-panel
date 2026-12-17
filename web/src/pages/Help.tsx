@@ -177,7 +177,7 @@ const SECTIONS: Section[] = [
       },
       {
         term: "Roles",
-        text: "What a role may do: Change the map, Restart the game, Kick players, Change server settings (!panel cvar <name> <value>), Run any console command (!panel rcon <command>), and May interrupt running matches. Without that last one, changing the map, restarting, kicking and settings are hidden on a server while a matchmaking match runs there; with it, the menu warns first. Ships with Map changer, Moderator and Admin; add your own. A role that people have can't be deleted.",
+        text: "What a role may do: Change the map, Restart the game, Kick players, Change round, freeze and buy times (!panel cvar <name> <value> accepts whole numbers for mp_roundtime 1–60, mp_freezetime 0–60 and mp_buytime 0–600), Run any console command (!panel rcon <command>), and May interrupt running matches. Without that last one, changing the map, restarting, kicking and settings are hidden on a server while a matchmaking match runs there; with it, the menu warns first. Ships with Map changer, Moderator and Admin; add your own. A role that people have can't be deleted.",
       },
       {
         term: "Maps in the menu",

@@ -68,6 +68,11 @@ export async function buildPublicApp(d: PublicDeps): Promise<FastifyInstance> {
 
   app.addHook("onRequest", async (req) => {
     req.mmPlayer = players.resolveSession(req.cookies[MM_SESSION_COOKIE]);
+    if (req.mmPlayer && d.isBanned(req.mmPlayer)) {
+      players.destroySessionsFor(req.mmPlayer);
+      req.mmPlayer = null;
+      if (req.url.startsWith("/api/") && req.method !== "GET" && req.url !== "/api/auth/logout") throw forbidden("You're banned from these servers.");
+    }
   });
   app.addHook("preHandler", async (req) => {
     if (!req.url.startsWith("/api/") || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return;

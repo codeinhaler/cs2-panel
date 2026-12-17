@@ -776,6 +776,8 @@ export class Matchmaking {
       this.d.settings.set("matchmaking", stored);
     }
     const keptBecause: string[] = [];
+    if (c.practice.workshop.some((w) => w.id === id) || this.practices.some((p) => p.map === map && !p.released))
+      keptBecause.push("practice");
     // Matches already running keep their own copy of the pool: still banning with it, or playing it.
     for (const m of this.matches) {
       if (!isActive(m)) continue;
@@ -797,16 +799,14 @@ export class Matchmaking {
     try {
       if (!keptBecause.length) {
         for (const s of servers) {
-          for (const base of [this.d.files.upperDir(s.slug), this.d.files.mergedDir(s.slug)]) {
-            const dir = path.join(base, "game", "bin", "linuxsteamrt64", "steamapps", "workshop", "content", "730", id);
-            try {
-              await fs.access(dir);
-              await fs.rm(dir, { recursive: true, force: true });
-              deleted++;
-              break;
-            } catch {
-              /* not downloaded here */
-            }
+          const base = await this.d.files.liveDir(s.slug);
+          const dir = path.join(base, "game", "bin", "linuxsteamrt64", "steamapps", "workshop", "content", "730", id);
+          try {
+            await fs.access(dir);
+            await fs.rm(dir, { recursive: true, force: true });
+            deleted++;
+          } catch {
+            /* not downloaded here */
           }
         }
       }
@@ -828,6 +828,8 @@ export class Matchmaking {
     // this save waited for Steam, would put it back. Checked now (quick answer) and again right before writing.
     const startedAt = this.removalSeq;
     const refuseRemoved = () => {
+      if (next.practice.workshop.some((w) => this.removingMaps.has("workshop:" + w.id)))
+        throw conflict("A practice map is being removed. Save again shortly.");
       for (const m of MODES) {
         const busy = next.modes[m].maps.find((x) => this.removingMaps.has(x) || (this.removedSeq.get(x) ?? 0) > startedAt);
         if (busy) throw conflict(`${busy} is being removed from the servers right now. Reload the page and save again.`);
@@ -873,20 +875,22 @@ export class Matchmaking {
     // No waiting between this check and the write.
     refuseRemoved();
     const before = this.config();
-    this.d.settings.set("matchmaking", next);
-    if (leetifyKey !== undefined) {
-      const key = leetifyKey?.trim() || null;
-      if (key && !/^[\w-]{8,200}$/.test(key)) throw badRequest("That doesn't look like a Leetify API key.");
-      this.d.settings.set("matchmaking.leetifyKey", this.d.box.sealOptional(key));
-      this.leetify.clear();
-    }
-    this.d.audit.record(actorId, "matchmaking.settings", null, {
-      enabled: next.enabled,
-      port: next.port,
-      servers: next.serverIds.length,
-      lobbies: this.openModes(next).map((m) => MODE_INFO[m].label),
-      ...(leetifyKey !== undefined ? { leetifyKey: leetifyKey ? "changed" : "removed" } : {}),
+    this.d.settings.transaction(() => {
+      this.d.settings.set("matchmaking", next);
+      if (leetifyKey !== undefined) {
+        const key = leetifyKey?.trim() || null;
+        if (key && !/^[\w-]{8,200}$/.test(key)) throw badRequest("That doesn't look like a Leetify API key.");
+        this.d.settings.set("matchmaking.leetifyKey", this.d.box.sealOptional(key));
+      }
+      this.d.audit.record(actorId, "matchmaking.settings", null, {
+        enabled: next.enabled,
+        port: next.port,
+        servers: next.serverIds.length,
+        lobbies: this.openModes(next).map((m) => MODE_INFO[m].label),
+        ...(leetifyKey !== undefined ? { leetifyKey: leetifyKey ? "changed" : "removed" } : {}),
+      });
     });
+    if (leetifyKey !== undefined) this.leetify.clear();
     if (!next.enabled && before.enabled) {
       // Nobody can reach the site any more; take down the waiting room, but let running matches finish.
       this.lobby.clear();
@@ -935,6 +939,11 @@ export class Matchmaking {
     this.imageVersions = await this.d.images.versions().catch(() => ({ icon: null, banner: null }));
     for (const id of this.config().casual.serverIds) await this.setCasualFlag(id, true).catch(() => undefined);
     void this.loadMapTitles();
+    const finished = this.d.db.prepare("SELECT id, server_id FROM mm_matches WHERE status = 'over' AND ended_at IS NULL").all() as { id: number; server_id: number | null }[];
+    for (const row of finished) {
+      if (row.server_id) this.queueCleanup(row.server_id, "Match over. Back to the site for the next one.");
+      this.d.db.prepare("UPDATE mm_matches SET ended_at = datetime('now') WHERE id = ?").run(row.id);
+    }
     const open = this.d.db.prepare(`SELECT id, server_id FROM mm_matches WHERE status IN ('veto','side','starting','live')`).all() as {
       id: number;
       server_id: number | null;
@@ -973,7 +982,7 @@ export class Matchmaking {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), 1000);
+    this.timer = setInterval(() => void this.tick().catch((err) => console.error("Matchmaking tick failed", err)), 1000);
     this.timer.unref();
   }
 
@@ -1244,7 +1253,7 @@ export class Matchmaking {
     for (const [mode, d] of this.drafts) if (d.players.some((p) => p.steamId === steamId)) this.drafts.delete(mode);
   }
 
-  private removeFromLobby(steamId: string): void {
+  removeFromLobby(steamId: string): void {
     this.lobby.delete(steamId);
     this.dropDraftsWith(steamId);
   }
@@ -1308,6 +1317,11 @@ export class Matchmaking {
   private lastCasual = 0;
 
   /** Marks a server casual (or not) for the bridge: casual servers put each newcomer on the smaller team. */
+  async resetIdleFile(s: ServerRecord): Promise<void> {
+    if (!this.d.hasBridge(s.id) || this.reserved(s.id)) return;
+    await this.matchFile(s, { ...INACTIVE_MATCH, casual: this.config().casual.serverIds.includes(s.id) });
+  }
+
   private async setCasualFlag(serverId: number, casual: boolean): Promise<void> {
     const s = this.d.servers.listRecords().find((x) => x.id === serverId);
     if (!s || !this.d.hasBridge(s.id)) return;
@@ -1358,14 +1372,19 @@ export class Matchmaking {
   }
 
   /** Why each match server is or isn't free, for the panel and the site. */
-  serverStates(): {
+  private serverSummary() {
+    return this.d.db.prepare("SELECT id, name, port FROM servers WHERE deleted_at IS NULL ORDER BY port").all() as { id: number; name: string; port: number }[];
+  }
+
+  serverStates(all = this.serverSummary()): {
     id: number;
     name: string;
     state: "free" | "in-match" | "freeing" | "cleanup-failed" | "people" | "no-bridge";
     label: string;
   }[] {
-    const practiceIds = new Set(this.config().practice.serverIds);
-    const records = this.d.servers.listRecords().filter((s) => this.poolRecords().some((x) => x.id === s.id) || practiceIds.has(s.id));
+    const c = this.config();
+    const pool = new Set([...c.serverIds.filter((id) => !c.casual.serverIds.includes(id)), ...c.practice.serverIds]);
+    const records = all.filter((s) => pool.has(s.id));
     return records.map((s) => {
       const practice = this.practices.find((p) => p.serverId === s.id && !p.released);
       if (practice) return { id: s.id, name: s.name, state: "in-match" as const, label: `Practice: ${practice.title}` };
@@ -1417,11 +1436,6 @@ export class Matchmaking {
       free.push({ s, rank: recent ? 2 : running ? 0 : 1, freed });
     }
     return free.sort((x, y) => x.rank - y.rank || x.freed - y.freed).map((x) => x.s);
-  }
-
-  private freeCountSync(mode?: Mode): number {
-    const ids = new Set(this.poolRecords(mode).map((s) => s.id));
-    return this.serverStates().filter((x) => x.state === "free" && ids.has(x.id)).length;
   }
 
   // ------------------------------------------------------------- making teams
@@ -1547,6 +1561,11 @@ export class Matchmaking {
     if (!now.enabled || !now.modes[mode].enabled) throw badRequest(`The ${MODE_INFO[mode].label} lobby was closed. Try again later.`);
     const pool = now.modes[mode].maps.filter((m) => !this.removingMaps.has(m));
     if (!pool.length) throw badRequest(`The ${MODE_INFO[mode].label} lobby has no maps right now. Ask the organiser.`);
+    for (const player of [...teamA, ...teamB]) {
+      if (player.steamId === BOT_ID) continue;
+      if (this.activeMatchOf(player.steamId) || this.d.isBanned(player.steamId))
+        throw conflict("A player is no longer available. Make teams again.");
+    }
     claim();
 
     // The best-rated person on each team is captain; a bot only for a team of bots (test mode).
@@ -1701,7 +1720,20 @@ export class Matchmaking {
     return winRoundsFromConfig(this.config().modes[mode].config) ?? WIN_ROUNDS[mode];
   }
 
+  private readonly fileWrites = new Map<number, Promise<void>>();
+
   private async matchFile(s: ServerRecord, content: unknown): Promise<void> {
+    const previous = this.fileWrites.get(s.id) ?? Promise.resolve();
+    const write = previous.catch(() => undefined).then(() => this.writeMatchFile(s, content));
+    this.fileWrites.set(s.id, write);
+    try {
+      await write;
+    } finally {
+      if (this.fileWrites.get(s.id) === write) this.fileWrites.delete(s.id);
+    }
+  }
+
+  private async writeMatchFile(s: ServerRecord, content: unknown): Promise<void> {
     const file = path.join(await this.d.files.liveDir(s.slug), "game", "csgo", MATCH_FILE);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o2775 });
     await writeAtomic(file, JSON.stringify(content, null, 2) + "\n", 0o664);
@@ -1820,7 +1852,8 @@ export class Matchmaking {
   private async poll(m: Match): Promise<void> {
     m.polling = true;
     try {
-      const s = this.d.servers.require(m.serverId);
+      const s = this.d.servers.listRecords().find((server) => server.id === m.serverId);
+      if (!s) return await this.finish(m, "abandoned", "Server was removed.");
       let st: ReturnType<typeof parseMatchStatus>;
       try {
         st = parseMatchStatus(await this.exec(s, "cs2panel_match_status"));
@@ -1926,6 +1959,7 @@ export class Matchmaking {
    */
   async startPractice(by: string, key: string): Promise<number> {
     const c = this.requireEnabled();
+    if (this.d.isBanned(by)) throw forbidden();
     if (!c.practice.enabled) throw badRequest("Practice is closed right now.");
     const opt = this.practiceOptions(c).find((o) => o.key === key);
     if (!opt) throw badRequest("That practice isn't offered.");
@@ -1941,6 +1975,9 @@ export class Matchmaking {
       );
     }
     const free = (await this.rankFree(fit)).filter((s) => !this.reserved(s.id) && !this.cleanups.has(s.id));
+    if (this.d.isBanned(by)) throw forbidden();
+    if (this.removingMaps.has(opt.map) || !this.practiceOptions(this.config()).some((o) => o.key === key))
+      throw conflict("Practice settings changed. Refresh and try again.");
     // Someone else may have started the same practice meanwhile.
     const again = this.practices.find((p) => p.option === key && p.phase !== "ended");
     if (again) return again.id;
@@ -2107,7 +2144,7 @@ export class Matchmaking {
       }));
   }
 
-  private practiceState(viewer: string | null): StateView["practice"] {
+  private practiceState(viewer: string | null, records: { id: number; port: number }[], free: Set<number>): StateView["practice"] {
     const c = this.config();
     const options = c.practice.enabled ? this.practiceOptions(c) : [];
     const hints = new Map(options.map((o) => [o.key, o.hint]));
@@ -2119,7 +2156,7 @@ export class Matchmaking {
       sessions: this.practices
         .filter((p) => p.phase !== "ended" || (viewer !== null && p.startedBy === viewer && this.now() - (p.endedAt ?? 0) < 60_000))
         .map((p) => {
-          const s = this.d.servers.listRecords().find((x) => x.id === p.serverId);
+          const s = records.find((x) => x.id === p.serverId);
           return {
             id: p.id,
             option: p.option,
@@ -2133,8 +2170,8 @@ export class Matchmaking {
             join: viewer !== null && p.phase === "ready" && s ? { port: s.port, password: p.password } : null,
           };
         }),
-      freeServers: this.serverStates().filter((x) => x.state === "free" && ids.has(x.id)).length,
-      servers: this.practiceRecords().filter((s) => this.d.hasBridge(s.id)).length,
+      freeServers: records.filter((s) => ids.has(s.id) && free.has(s.id)).length,
+      servers: records.filter((s) => ids.has(s.id) && this.d.hasBridge(s.id)).length,
     };
   }
 
@@ -2455,7 +2492,6 @@ export class Matchmaking {
     const option = this.joinOption(m, by);
     if (!option) throw badRequest(isActive(m) ? "You're already in this match." : "That match has already ended.");
     if (!option.team) throw badRequest(option.reason!);
-    const teamKey = option.team;
 
     const joiner = await this.member(by);
     // No rating at all: count as the middle of the people already playing.
@@ -2468,10 +2504,12 @@ export class Matchmaking {
     // Things may have changed while Leetify answered.
     const again = this.joinOption(m, by);
     if (!again?.team) throw badRequest(again?.reason ?? "You're already in this match.");
+    if (this.d.isBanned(by)) throw forbidden();
+    const teamKey = again.team;
+    this.dropDraftsWith(by);
     // Into this match's lobby (from another lobby, or none), so they're handled like everyone else in the match.
     const entry = this.lobby.get(by);
     if (!entry || entry.mode !== m.mode) {
-      if (entry) this.dropDraftsWith(by);
       const t = this.now();
       this.lobby.set(by, { steamId: by, mode: m.mode, ready: true, readySince: t, joinedAt: t, lastSeen: t, sitOuts: 0 });
     }
@@ -2668,6 +2706,10 @@ export class Matchmaking {
         options: d.splits.length,
       };
     });
+    const records = this.serverSummary();
+    const states = this.serverStates(records);
+    const free = new Set(states.filter((s) => s.state === "free").map((s) => s.id));
+    const pool = (ids: number[]) => records.filter((s) => ids.includes(s.id) && !c.casual.serverIds.includes(s.id));
     const lobbies = this.openModes(c).map((mode) => ({
       mode,
       label: MODE_INFO[mode].label,
@@ -2676,8 +2718,8 @@ export class Matchmaking {
       maps: c.modes[mode].maps,
       players: lobby.filter((p) => p.mode === mode).length,
       ready: lobby.filter((p) => p.mode === mode && p.status === "ready").length,
-      freeServers: this.freeCountSync(mode),
-      matchServers: this.poolRecords(mode).filter((s) => this.d.hasBridge(s.id)).length,
+      freeServers: pool(c.modes[mode].serverIds ?? []).filter((s) => free.has(s.id)).length,
+      matchServers: pool(c.modes[mode].serverIds ?? []).filter((s) => this.d.hasBridge(s.id)).length,
     }));
     return {
       title: c.title,
@@ -2709,10 +2751,10 @@ export class Matchmaking {
           }),
         discord: c.discord.casual ? { channel: c.discord.casual, invite: c.discord.invite || null } : null,
       },
-      freeServers: this.freeCountSync(),
-      serverStates: this.serverStates().map(({ name, state, label }) => ({ name, state, label })),
-      matchServers: this.poolRecords().filter((s) => this.d.hasBridge(s.id)).length,
-      practice: this.practiceState(viewer),
+      freeServers: pool(c.serverIds).filter((s) => free.has(s.id)).length,
+      serverStates: states.map(({ name, state, label }) => ({ name, state, label })),
+      matchServers: pool(c.serverIds).filter((s) => this.d.hasBridge(s.id)).length,
+      practice: this.practiceState(viewer, records, free),
       now: this.now(),
     };
   }

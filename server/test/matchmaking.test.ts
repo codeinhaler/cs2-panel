@@ -652,7 +652,10 @@ describe("matchmaking site", () => {
     const owner = await adminCookie();
     const serverId = await setupServer(owner);
     await enable(owner, [serverId]);
+    const previous = await playerCookie(P[4]!, "Echo");
+    await play(previous, "POST", "/api/lobby/join");
     await admin(owner, "POST", "/api/bans", { steam: P[4], minutes: 0, reason: "cheating" });
+    expect((await play(previous, "GET", "/api/state")).body.me).toBeNull();
     const e = await playerCookie(P[4]!, "Echo");
     expect((await play(e, "POST", "/api/lobby/join")).status).toBe(403);
 
@@ -2031,6 +2034,76 @@ describe("matchmaking site", () => {
       expect(matchJson().active).toBe(false);
       expect(cleanupRows()).toEqual([]);
       expect(await serverState()).toMatchObject({ state: "free" });
+    });
+
+    it("leaves matchmaking settings unchanged when Leetify key validation fails", async () => {
+      const o = await adminCookie();
+      const before = app.services.matchmaking.config();
+      const res = await admin(o, "PUT", "/api/matchmaking", { settings: { ...before, port: 18090 }, leetifyKey: "short" });
+      expect(res.status).toBe(400);
+      expect(app.services.matchmaking.config().port).toBe(before.port);
+    });
+
+    it("recovers a finished match during the scoreboard delay without losing the score", async () => {
+      const id = await liveDuel();
+      statusReply = 'CS2PANEL_MATCH {"active":true,"phase":"over","connected":2,"scoreA":13,"scoreB":6}';
+      now += 10_000;
+      await app.services.matchmaking.tick();
+      await site.close();
+      await app.fastify.close();
+      await boot();
+      await app.services.matchmaking.recover();
+      const row = db().prepare("SELECT status, score_a, score_b, ended_at FROM mm_matches WHERE id = ?").get(id);
+      expect(row).toMatchObject({ status: "over", score_a: 13, score_b: 6 });
+      expect.soft(row.ended_at).not.toBeNull();
+      expect.soft(matchJson().active).toBe(false);
+      expect(serverPassword === "").toBe(true);
+    });
+
+    it("fills both remaining Wingman seats on simultaneous late joins", async () => {
+      const o = await adminCookie();
+      await enable(o, [await setupServer(o)]);
+      const cs = await Promise.all(P.slice(0, 4).map((id, i) => playerCookie(id, "Guest" + i)));
+      const m = await liveIn("wingman", cs.slice(0, 2), P.slice(0, 2));
+      const mm = app.services.matchmaking;
+      const seats = await Promise.allSettled([mm.joinMatch(P[2]!, m.id), mm.joinMatch(P[3]!, m.id)]);
+      const after = (await play(cs[0]!, "GET", "/api/state")).body.matches[0];
+      const count = (team: { steamId: string }[]) => team.filter((p) => p.steamId !== "BOT").length;
+      expect.soft([count(after.teamA), count(after.teamB)]).toEqual([2, 2]);
+      expect(seats.map((s) => s.status === "fulfilled" ? s.value : "failed").sort()).toEqual(["a", "b"]);
+    });
+
+    it("keeps a late joiner off the next roster in the same lobby", async () => {
+      const o = await adminCookie();
+      const one = await setupServer(o);
+      const two = await setupServer(o, { name: "Other", port: 27900 });
+      await enable(o, [one, two]);
+      const cs = await Promise.all(P.slice(0, 4).map((id, i) => playerCookie(id, "Guest" + i)));
+      const m = await liveIn("wingman", cs.slice(0, 2), P.slice(0, 2));
+      for (const c of cs.slice(2)) await play(c, "POST", "/api/lobby/join", { mode: "wingman" });
+      await play(cs[2]!, "POST", "/api/teams");
+      const draft = (await play(cs[2]!, "GET", "/api/state")).body.drafts[0];
+      await app.services.matchmaking.joinMatch(P[2]!, m.id);
+      await play(cs[3]!, "POST", `/api/teams/${draft.id}/start`);
+      const matches = db().prepare("SELECT team_a, team_b FROM mm_matches").all() as { team_a: string; team_b: string }[];
+      expect(matches.filter((row) => [row.team_a, row.team_b].some((t) => t.includes(P[2]!)))).toHaveLength(1);
+    });
+
+    it("keeps polling healthy if an owner asks to delete an in-use server", async () => {
+      await liveDuel();
+      const s = app.services.servers.require(serverId);
+      const reply = await admin(owner, "DELETE", `/api/servers/${serverId}`, { confirm: s.slug });
+      expect([200, 400, 409]).toContain(reply.status);
+      now += 10_000;
+      await expect(app.services.matchmaking.tick()).resolves.toBeUndefined();
+    });
+
+    it("keeps a duplicate free of the source server's active match", async () => {
+      await liveDuel();
+      const dup = await admin(owner, "POST", `/api/servers/${serverId}/duplicate`, { name: "Next", port: 27900 });
+      expect(dup.status).toBe(200);
+      const file = findFile(dir, "match.json").find((f) => f.includes("/next/"));
+      expect(file ? JSON.parse(readFileSync(file, "utf8")).active : false).toBe(false);
     });
 
     it("picks up pending cleanups and running matches after a restart", async () => {

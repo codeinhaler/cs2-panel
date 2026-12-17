@@ -96,7 +96,9 @@ export class PlayerService {
     }
     let players: OnlinePlayer[];
     try {
-      players = parseStatus(await this.exec(s, "status")).map((p) => ({ ...p, steamId: null }));
+      const status = await this.exec(s, "status");
+      if (!/-{3,}\s*players\s*-{3,}[\s\S]*?^\s*#end\b/im.test(status)) throw new Error("Incomplete player status.");
+      players = parseStatus(status).map((p) => ({ ...p, steamId: null }));
     } catch (e) {
       return { running: true, players: [], error: (e as Error).message };
     }

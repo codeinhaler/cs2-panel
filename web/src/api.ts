@@ -348,6 +348,7 @@ export interface PanelBan {
 }
 
 export interface BanCoverage {
+  pending: string[];
   enforced: { id: number; name: string }[];
   missing: { id: number; name: string }[];
 }

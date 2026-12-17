@@ -345,6 +345,40 @@ describe("servers", () => {
     expect((await call(m, "POST", `/api/servers/${id}/rcon`, { command: "status" })).status).toBe(403);
   });
 
+  it("keeps a private server's password out of the moderator list", async () => {
+    const owner = await login();
+    await call(owner, "POST", "/api/users", { steam: MOD, role: "moderator" });
+    const pid = await presetId(owner, "casual");
+    const created = await call(owner, "POST", "/api/servers", { name: "Private", presetId: pid, port: 27015, password: "JoinFixture" });
+    expect(created.status).toBe(200);
+    const list = await call(await login(MOD), "GET", "/api/servers");
+    expect(list.status).toBe(200);
+    expect(list.body.servers).toHaveLength(1);
+    const mod = await login(MOD);
+    const base = "/api/servers/" + created.body.server.id + "/configs";
+    expect((await call(mod, "GET", base + "/file?path=cfg/cs2panel_generated.cfg")).status).toBe(403);
+    expect((await call(mod, "GET", base + "/revisions/1")).status).toBe(403);
+    expect(JSON.stringify(list.body)).not.toContain("JoinFixture");
+  });
+
+  it.each(["create", "duplicate"])("preserves existing files when %s encounters an unregistered instance", async (action) => {
+    const c = await login();
+    const pid = await presetId(c, "casual");
+    const source = await call(c, "POST", "/api/servers", { name: "Source", presetId: pid, port: 27015 });
+    expect(source.status).toBe(200);
+    const old = path.join(dir, "cs2/instances/old/upper");
+    mkdirSync(old, { recursive: true });
+    const marker = path.join(old, "existing.cfg");
+    writeFileSync(marker, "keep");
+    const input = { name: "Old", port: 27025 };
+    const res = action === "create"
+      ? await call(c, "POST", "/api/servers", { ...input, presetId: pid })
+      : await call(c, "POST", `/api/servers/${source.body.server.id}/duplicate`, input);
+    expect([400, 409]).toContain(res.status);
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(marker, "utf8")).toBe("keep");
+  });
+
   it("duplicates a server with its configs but new secrets", async () => {
     const c = await login();
     const pid = await presetId(c, "competitive");
@@ -383,6 +417,8 @@ describe("servers", () => {
     const entry = (await call(c, "GET", `/api/audit?serverId=${id}`)).body.entries[0];
     expect(entry.action).toBe("server.rcon");
     expect(entry.details.command).toBe("status");
+    await call(c, "POST", "/api/servers/" + id + "/rcon", { command: "say PrivateFixture" });
+    expect(JSON.stringify((await call(c, "GET", "/api/audit")).body)).not.toContain("PrivateFixture");
   });
 });
 

@@ -23,7 +23,7 @@ export class SessionStore {
   }
 
   /** Returns the user id for a valid session and refreshes its activity time. */
-  resolve(token: string | undefined): number | null {
+  resolve(token: string | undefined, refresh = true): number | null {
     if (!token) return null;
     const hash = sha256(token);
     const row = this.db.prepare("SELECT user_id, created_at, last_seen_at FROM sessions WHERE token_hash = ?").get(hash) as
@@ -36,7 +36,7 @@ export class SessionStore {
       return null;
     }
     // Avoid a write on every request; a minute of granularity is plenty.
-    if (t - row.last_seen_at > 60_000) {
+    if (refresh && t - row.last_seen_at > 60_000) {
       this.db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(t, hash);
     }
     return row.user_id;

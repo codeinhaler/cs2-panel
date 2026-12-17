@@ -65,6 +65,10 @@ export function MatchmakingPage() {
 
   const save = async (e: React.FormEvent, leetifyKey?: string | null) => {
     e.preventDefault();
+    if (leetifyKey !== undefined && dirty) {
+      toast("Save your pending matchmaking changes before changing the key.", "warn");
+      return;
+    }
     const r = await run(() => api.saveMatchmaking(form, leetifyKey));
     if (!r) return;
     setSaved(r.settings);

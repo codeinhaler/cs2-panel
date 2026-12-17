@@ -17,6 +17,6 @@
     "node": ">=22.13"
   },
   "overrides": {
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.5.0"
   }
 }

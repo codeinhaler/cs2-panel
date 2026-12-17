@@ -34,6 +34,7 @@ let dir: string;
 let fixtures: string;
 let app: App;
 let host: FakeHost;
+let confirmReload = true;
 let db: Db;
 const rconCalls: string[] = [];
 
@@ -105,6 +106,7 @@ beforeEach(async () => {
     dev: true,
   };
   installFakeBase(config.cs2Root);
+  confirmReload = true;
   host = new FakeHost(config.cs2Root, config.instanceEnvDir);
   db = openDb(path.join(dir, "panel.db"));
   app = await buildApp({
@@ -116,6 +118,7 @@ beforeEach(async () => {
     pluginCheckDelayMs: 0,
     rcon: async (_o, cmd) => {
       rconCalls.push(cmd);
+      if (confirmReload && cmd === "cs2panel_reload") return "cs2panel: 1 active bans loaded";
       if (cmd === "status") return STATUS;
       if (cmd === "cs2panel_players") return BRIDGE_PLAYERS;
       if (cmd === "cs2panel_mapcycle_status") return 'CS2PANEL_MAPCYCLE {"active":true,"next":"workshop:3070244931"}\n';
@@ -151,6 +154,15 @@ const fileBans = (slug: string) =>
   (JSON.parse(readFileSync(bansFile(slug), "utf8")) as { bans: { steamId: string; reason: string; expiresAt: string | null }[] }).bans;
 
 describe("panel bans", () => {
+  it("keeps the oldest active ban in force across display pages", () => {
+    const insert = db.prepare("INSERT INTO bans (steam_id, reason) VALUES (?, 'fixture')");
+    const first = BigInt(ALICE);
+    for (let i = 0; i < 1001; i++) insert.run(String(first + BigInt(i)));
+    const bans = JSON.parse(app.services.bans.fileContent()).bans;
+    expect.soft(bans).toHaveLength(1001);
+    expect(app.services.bans.activeBan(ALICE)?.status).toBe("active");
+  });
+
   it("installs the bridge together with CounterStrikeSharp and gives it the ban list", async () => {
     const c = await login();
     const s = await newServer(c, "A", 27015);
@@ -163,6 +175,19 @@ describe("panel bans", () => {
     ).toBe("bridge");
     expect(fileBans(s.slug)).toEqual([]);
     expect((await call(c, "GET", "/api/bans/coverage")).body.enforced).toEqual([{ id: s.id, name: "A" }]);
+  });
+
+  it("retries unconfirmed reloads before reporting coverage", async () => {
+    const c = await login();
+    const s = await newServer(c, "A", 27015);
+    await call(c, "POST", `/api/servers/${s.id}/plugins/counterstrikesharp/install`, {});
+    await call(c, "POST", `/api/servers/${s.id}/start`, {});
+    confirmReload = false;
+    await app.services.bans.syncAll();
+    expect(app.services.bans.coverage()).toMatchObject({ pending: ["A"], enforced: [] });
+    confirmReload = true;
+    await app.services.bans.retryPending();
+    expect(app.services.bans.coverage()).toMatchObject({ pending: [], enforced: [{ name: "A" }] });
   });
 
   it("bans an online player on every bridge server, reloads running ones, and unbans", async () => {

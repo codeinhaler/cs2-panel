@@ -195,12 +195,18 @@ export class PluginQueue {
       for (;;) {
         const next = await this.pick();
         if (!next) return;
+        if (!this.pending(next)) continue;
+        if (this.d.gateBusy() || this.d.plugins.isBusy(next.serverId) || (next.waitEmpty && this.d.inUse(next.serverId))) continue;
         await this.run(next);
       }
     })().finally(() => {
       this.running = null;
     });
     return this.running;
+  }
+
+  private pending(t: BulkTask): boolean {
+    return t.state === "queued" || t.state === "waiting";
   }
 
   private async pick(): Promise<BulkTask | null> {
@@ -228,6 +234,7 @@ export class PluginQueue {
           continue;
         }
         const people = await this.d.humans(t.serverId);
+        if (!this.pending(t)) continue;
         if (people !== 0) {
           t.state = "waiting";
           t.note = people === null ? "Waiting: couldn't tell who's on the server." : `Waiting for ${people === 1 ? "1 player" : `${people} players`} to leave.`;

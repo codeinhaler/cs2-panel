@@ -17,6 +17,7 @@ import { ActivityList } from "./Activity";
 const ConfigsTab = lazy(() => import("./server/Configs").then((m) => ({ default: m.ConfigsTab })));
 
 export function ServerPage() {
+  const { can } = useApp();
   const id = Number(useParams().id);
   const { data, error, setData, refresh } = usePolling(() => api.server(id), 5000, [id]);
 
@@ -62,9 +63,9 @@ export function ServerPage() {
         <NavLink to={`/servers/${id}/commands`} className="tab">
           Commands
         </NavLink>
-        <NavLink to={`/servers/${id}/configs`} className="tab">
+        {can("config.edit") && <NavLink to={`/servers/${id}/configs`} className="tab">
           Config files
-        </NavLink>
+        </NavLink>}
         <NavLink to={`/servers/${id}/plugins`} className="tab">
           Plugins
         </NavLink>
@@ -80,7 +81,7 @@ export function ServerPage() {
           path="configs"
           element={
             <Suspense fallback={<p className="hint">Loading editor…</p>}>
-              <ConfigsTab server={s} />
+              {can("config.edit") && <ConfigsTab server={s} />}
             </Suspense>
           }
         />

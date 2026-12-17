@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { promises as fs, constants as fsc } from "node:fs";
 import path from "node:path";
 import { manifestBuild } from "../game/steam-vdf.js";
@@ -100,14 +101,21 @@ export class InstanceFiles {
   /** Creates upper/work/merged dirs. Fails if the instance dir already exists. */
   async createDirs(slug: string): Promise<void> {
     const dir = this.instanceDir(slug);
+    if (await exists(this.envFile(slug))) throw new Error("Instance environment already exists.");
     await fs.mkdir(path.dirname(dir), { recursive: true });
     await fs.mkdir(dir, { mode: 0o2775 }); // throws EEXIST, which is what we want
-    for (const sub of ["upper", "work", "merged"]) await fs.mkdir(path.join(dir, sub), { mode: 0o2775 });
-    await fs.mkdir(this.cfgDir(slug), { recursive: true, mode: 0o2775 });
+    try {
+      for (const sub of ["upper", "work", "merged"]) await fs.mkdir(path.join(dir, sub), { mode: 0o2775 });
+      await fs.mkdir(this.cfgDir(slug), { recursive: true, mode: 0o2775 });
+    } catch (error) {
+      await this.removeUnmounted(slug);
+      throw error;
+    }
   }
 
   /** Removes an instance that was never mounted (used to roll back a failed create). */
   async removeUnmounted(slug: string): Promise<void> {
+    await this.assertUnmounted(slug);
     await fs.rm(this.instanceDir(slug), { recursive: true, force: true });
     await fs.rm(this.envFile(slug), { force: true });
   }
@@ -128,7 +136,7 @@ export class InstanceFiles {
       if (!(await exists(src))) continue;
       await fs.cp(src, path.join(this.upperDir(targetSlug), rel), {
         recursive: true,
-        filter: (s) => path.basename(s) !== GENERATED_CFG,
+        filter: (s) => path.basename(s) !== GENERATED_CFG && !s.endsWith("/configs/plugins/Cs2PanelBridge"),
       });
     }
   }
@@ -279,7 +287,11 @@ export async function exists(p: string): Promise<boolean> {
 }
 
 export async function writeAtomic(file: string, content: string, mode: number): Promise<void> {
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  await fs.writeFile(tmp, content, { mode });
-  await fs.rename(tmp, file);
+  const tmp = `${file}.tmp-${randomUUID()}`;
+  try {
+    await fs.writeFile(tmp, content, { mode, flag: "wx" });
+    await fs.rename(tmp, file);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
 }

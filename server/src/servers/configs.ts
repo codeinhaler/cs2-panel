@@ -5,7 +5,7 @@ import { sha256 } from "../crypto.js";
 import { badRequest, notFound } from "../errors.js";
 import { InstanceFiles, MANAGED_CFGS, exists, writeAtomic } from "./instance-files.js";
 
-const isManaged = (p: string) => MANAGED_CFGS.some((f) => p === `cfg/${f}`);
+const isManaged = (p: string) => p.startsWith("addons/counterstrikesharp/configs/plugins/Cs2PanelBridge/") || MANAGED_CFGS.some((f) => p === `cfg/${f}`);
 
 /** Editable areas, relative to game/csgo. */
 export const EDITABLE_ROOTS = ["cfg/", "addons/counterstrikesharp/configs/"];

@@ -176,6 +176,13 @@ describe("HTTPS for the matchmaking site", () => {
   };
   const https = { enabled: true, domain: "en.fredagsspiller.dk", email: "admin@fredagsspiller.dk", staging: false };
 
+  it("leaves HTTPS settings unchanged when token validation fails", async () => {
+    const before = app.services.tls.https();
+    const res = await call("PUT", "/api/tls/https", { settings: https, cloudflareToken: "short" });
+    expect(res.status).toBe(400);
+    expect(app.services.tls.https()).toEqual(before);
+  });
+
   it("gets a certificate through Cloudflare, sends it to the firewall and commits", async () => {
     expect((await call("PUT", "/api/tls/https", { settings: { ...https, domain: "" } })).body.error).toMatch(/domain and email/);
     expect((await call("PUT", "/api/tls/https", { settings: { ...https, domain: "not a domain" } })).status).toBe(400);

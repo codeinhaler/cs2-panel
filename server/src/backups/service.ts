@@ -216,7 +216,7 @@ export class BackupService {
 
     const safety = await this.backupServer(s, actorId, "before-restore");
     const { restarted } = await this.gate.run(`restoring ${s.name}`, () =>
-      this.servers.withUnmounted(s, { restart: true }, async () => {
+      this.servers.withUnmounted(s, { restart: true, restartOnError: false }, async () => {
         await this.host.restoreServer(s.slug, r.file);
         if (side?.plugins) this.plugins.restoreInstalls(s.id, side.plugins, actorId);
       }),
@@ -270,7 +270,7 @@ export class BackupService {
     const groups = new Map<string, BackupInfo[]>();
     for (const b of await this.list()) {
       if (b.trigger !== "nightly") continue;
-      const key = b.kind === "panel" ? "panel" : b.id.split("/")[1]!;
+      const key = b.kind === "panel" ? "panel" : "server/" + b.id.split("/")[1]!;
       groups.set(key, [...(groups.get(key) ?? []), b]);
     }
     for (const list of groups.values()) {

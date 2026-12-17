@@ -184,6 +184,7 @@ beforeEach(async () => {
     rcon: async (_o, cmd) => {
       rconCalls.push(cmd);
       if (cmd === "status" && statusFails) throw new Error("RCON timed out");
+      if (cmd === "status") return "---------players--------\n#end\n";
       if (cmd === "meta list") return "Listing 1 plugin:\n  [01] CounterStrikeSharp (1.0.370) by Roflmuffin\n";
       if (cmd === "css_plugins list") return '[#1:LOADED]: "CS2-SimpleAdmin" (1.9.1) by daffyyyy\n';
       return "";
@@ -217,6 +218,16 @@ async function newServer(c: string, name = "S", port = 27015) {
 const csgo = (slug: string, rel = "") => path.join(dir, "cs2/instances", slug, "upper/game/csgo", rel);
 
 describe("plugin management", () => {
+  it("honours cancellation while waiting for the player count", async () => {
+    const s = await newServer(await login());
+    const queue = app.services.pluginQueue;
+    const [task] = queue.enqueue("metamod", [s.id], "install", true, 1);
+    queue.cancel(task!.id);
+    await queue.tick();
+    expect(queue.list()[0]?.state).toBe("cancelled");
+    expect(app.services.plugins.installedIds(s.id)).not.toContain("metamod");
+  });
+
   it("installs SimpleAdmin with all its dependencies, patches gameinfo and points it at MariaDB", async () => {
     const c = await login();
     const s = await newServer(c);

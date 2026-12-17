@@ -1,3 +1,4 @@
+using CounterStrikeSharp.API.Modules.Cvars;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -25,7 +26,6 @@ public partial class Cs2PanelBridge
     private const string Tag = " \u0004[Panel]\u0001 ";
     private static readonly Regex MapNameRe = new("^[A-Za-z0-9_\\-/]{1,64}$");
     private static readonly Regex WorkshopIdRe = new("^[0-9]{1,20}$");
-    private static readonly Regex CvarNameRe = new("^[A-Za-z0-9_]{1,64}$");
 
     private string AdminsFilePath => Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "..", "configs", "plugins", "Cs2PanelBridge", "admins.json"));
 
@@ -59,7 +59,7 @@ public partial class Cs2PanelBridge
         }
         catch (Exception e)
         {
-            // Keep the previous list.
+            _admins.Clear();
             Logger.LogError(e, "cs2panel: could not read {File}", AdminsFilePath);
             return _admins.Count;
         }
@@ -84,10 +84,11 @@ public partial class Cs2PanelBridge
     private AdminEntry? AdminOf(CCSPlayerController? player)
     {
         if (player is not { IsValid: true } || player.IsBot) return null;
-        return _admins.TryGetValue(player.SteamID, out var a) && !a.IsExpired ? a : null;
+        return _admins.TryGetValue(player.SteamID, out var a) && a.Perms.Any(perm => Has(a, perm)) ? a : null;
     }
 
-    private static bool Has(AdminEntry a, string perm) => a.Perms.Contains(perm);
+    private static bool Has(AdminEntry a, string perm) =>
+        a.Grants is { } grants ? grants.Any(g => !g.IsExpired && g.Perms.Contains(perm)) : !a.IsExpired && a.Perms.Contains(perm);
 
     /// <summary>Allowed right now: during a match, map/restart/kick/cvar also need "interrupt".</summary>
     private bool MayNow(AdminEntry a, string perm) => Has(a, perm) && (!MatchRunning || perm == "rcon" || Has(a, "interrupt"));
@@ -308,13 +309,16 @@ public partial class Cs2PanelBridge
         var space = args.IndexOf(' ');
         var name = space < 0 ? args : args[..space];
         var value = space < 0 ? "" : Clean(args[(space + 1)..].Trim().Trim('"'));
-        if (!CvarNameRe.IsMatch(name) || value.Length == 0)
+        var limit = name switch { "mp_roundtime" => 60, "mp_freezetime" => 60, "mp_buytime" => 600, _ => -1 };
+        if (!int.TryParse(value, out var number) || number < (name == "mp_roundtime" ? 1 : 0) || number > limit
+            || ConVar.Find(name) is not { } variable)
         {
-            Tell(player, "Use: !panel cvar <name> <value>, for example !panel cvar mp_roundtime 3");
+            Tell(player, "Use whole numbers for mp_roundtime (1-60), mp_freezetime (0-60) or mp_buytime (0-600).");
             return;
         }
-        LogAction(player, "cvar", $"{name} {value}");
-        Server.ExecuteCommand($"{name} \"{value}\"");
+        if (name == "mp_roundtime") variable.SetValue((float)number);
+        else variable.SetValue(number);
+        LogAction(player, "cvar", name);
         Tell(player, $"Set {name} to {value}.");
     }
 
@@ -332,7 +336,7 @@ public partial class Cs2PanelBridge
             Tell(player, "Use: !panel rcon <command>");
             return;
         }
-        LogAction(player, "rcon", cmd.Length > 200 ? cmd[..200] : cmd);
+        LogAction(player, "rcon", null);
         Server.ExecuteCommand(cmd);
         Tell(player, $"Ran: {cmd}");
     }
@@ -351,6 +355,7 @@ public class AdminEntry
     public string Name { get; set; } = "";
     public string Role { get; set; } = "";
     public List<string> Perms { get; set; } = new();
+    public List<AdminEntry>? Grants { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
 
     [JsonIgnore]

@@ -19,6 +19,19 @@ export interface AuditEvent {
   details: Record<string, unknown>;
 }
 
+// Filter historical entries on read as well as new events before storage.
+function safeDetails(action: string, details: Record<string, unknown>) {
+  if (action === "server.rcon") {
+    const command = String(details.command ?? "").match(/^[a-zA-Z0-9_]{1,64}\b/)?.[0];
+    return { command: command ?? "[redacted]" };
+  }
+  if (action === "ingame.action" && ["rcon", "cvar"].includes(String(details.action))) {
+    const { detail, ...rest } = details;
+    return rest;
+  }
+  return details;
+}
+
 export class AuditLog {
   /** Called after every entry (e.g. Discord notifications). Errors in listeners are ignored. */
   readonly listeners: ((e: AuditEvent) => void)[] = [];
@@ -26,6 +39,7 @@ export class AuditLog {
   constructor(private readonly db: Db) {}
 
   record(userId: number | null, action: string, serverId: number | null = null, details: Record<string, unknown> = {}): void {
+    details = safeDetails(action, details);
     this.db
       .prepare("INSERT INTO audit_log (user_id, action, server_id, details) VALUES (?, ?, ?, ?)")
       .run(userId, action, serverId, JSON.stringify(details));
@@ -77,7 +91,7 @@ export class AuditLog {
       action: r.action,
       serverId: r.server_id,
       serverName: r.server_name,
-      details: JSON.parse(r.details) as Record<string, unknown>,
+      details: safeDetails(r.action, JSON.parse(r.details)),
       createdAt: r.created_at,
     }));
   }

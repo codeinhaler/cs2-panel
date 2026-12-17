@@ -235,9 +235,11 @@ export class ServerService {
     };
 
     const id = this.store.insert(record);
+    let createdDir = false;
     let mounted = false;
     try {
       await this.files.createDirs(slug);
+      createdDir = true;
       await this.files.writeCfgFiles(slug, preset.configFiles);
       const created = this.require(id);
       await this.writeLaunchFiles(created);
@@ -251,7 +253,7 @@ export class ServerService {
       // Undo everything so no half-made server is left behind.
       try {
         if (mounted) await this.host.cs2ctl("archive", slug);
-        else await this.files.removeUnmounted(slug);
+        else if (createdDir) await this.files.removeUnmounted(slug);
       } catch {
         /* best effort */
       }
@@ -353,9 +355,11 @@ export class ServerService {
       rconPassword: randomPassword(),
       bridgeToken: randomToken(),
     });
+    let createdDir = false;
     let mounted = false;
     try {
       await this.files.createDirs(slug);
+      createdDir = true;
       await this.files.copyFrom(src.slug, slug);
       await this.writeLaunchFiles(this.require(id));
       if (await this.files.baseInstalled()) {
@@ -366,7 +370,7 @@ export class ServerService {
     } catch (err) {
       try {
         if (mounted) await this.host.cs2ctl("archive", slug);
-        else await this.files.removeUnmounted(slug);
+        else if (createdDir) await this.files.removeUnmounted(slug);
       } catch {
         /* best effort */
       }
@@ -429,16 +433,18 @@ export class ServerService {
    * the server's own layer directly. With restart: true, a server that was
    * running is started again afterwards (and left stopped otherwise).
    */
-  async withUnmounted<T>(s: ServerRecord, opts: { restart: boolean }, fn: () => Promise<T>): Promise<{ result: T; restarted: boolean }> {
+  async withUnmounted<T>(s: ServerRecord, opts: { restart: boolean; restartOnError?: boolean }, fn: () => Promise<T>): Promise<{ result: T; restarted: boolean }> {
     const status = await this.host.serviceStatus(s.slug);
     const running = status.state === "active" || status.state === "activating";
     if (running) await this.host.cs2ctl("stop", s.slug);
     await this.host.cs2ctl("umount", s.slug);
     let result: T;
+    let completed = false;
     try {
       result = await fn();
+      completed = true;
     } finally {
-      if (running && opts.restart) {
+      if (running && opts.restart && (completed || opts.restartOnError !== false)) {
         await this.prepareForStart(s);
         await this.host.cs2ctl("start", s.slug);
       }

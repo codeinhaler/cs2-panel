@@ -71,6 +71,8 @@ export interface ConfiguredChannels {
   channels: Record<string, { a: string; b: string }>;
   duel: string;
   duelServers?: Record<string, string>;
+  casual?: string;
+  casualServers?: Record<string, string>;
 }
 
 export interface BotDeps {
@@ -463,6 +465,13 @@ export class DiscordBot {
    * Deletes a finished match's temporary channels once nobody the panel knows is in them (only its own
    * channels, never configured ones). If someone is still talking, it tries again in a minute.
    */
+  private protectedChannel(id: string): boolean {
+    const c = this.d.configured();
+    const refs = [c.duel, c.casual, ...Object.values(c.duelServers ?? {}), ...Object.values(c.casualServers ?? {}),
+      ...Object.values(c.channels).flatMap((pair) => [pair.a, pair.b])];
+    return this.waiting().includes(id) || refs.some((ref) => ref && parseChannelRef(ref)?.channel === id);
+  }
+
   private async removeChannels(matchId: number, attempt = 0): Promise<void> {
     const g = this.guildId();
     if (!g) return;
@@ -486,6 +495,7 @@ export class DiscordBot {
         busy = true;
         continue;
       }
+      if (this.protectedChannel(r.channel_id)) continue;
       await this.rest.deleteChannel(r.channel_id, `CS2 Panel match ${matchId} ended`);
       this.d.db.prepare("UPDATE discord_channels SET deleted_at = datetime('now') WHERE channel_id = ?").run(r.channel_id);
       this.ok();
@@ -503,7 +513,7 @@ export class DiscordBot {
 
   /**
    * After a restart (and every few minutes): sessions and channels of matches that aren't running any more are
-   * closed, and, if allowed, leftover panel channels in the category are removed.
+   * closed, and, if enabled, untracked candidates are reported for manual review.
    */
   reconcile(): Promise<void> {
     return this.queue("Tidying up", null, async () => {
@@ -517,7 +527,7 @@ export class DiscordBot {
       const g = this.ready();
       const s = this.stored();
       const parent = parseChannelRef(s.category)?.channel;
-      if (!g || !s.orphanCleanup || !parent) return;
+      if (!g || !s.orphanCleanup || !parent || (s.teamMode !== "temporary" && s.duelMode !== "temporary")) return;
       const known = new Set(
         (this.d.db.prepare("SELECT channel_id FROM discord_channels WHERE deleted_at IS NULL").all() as { channel_id: string }[]).map((r) => r.channel_id),
       );
@@ -526,8 +536,7 @@ export class DiscordBot {
         if (ch.type !== 2 || ch.parent_id !== parent || known.has(ch.id) || !NAME_RE.test(ch.name)) continue;
         const mid = Number(/#(\d+)/.exec(ch.name)?.[1]);
         if (this.d.isMatchActive(mid) || this.now() - snowflakeTime(ch.id) < ORPHAN_AGE_MS) continue;
-        await this.rest.deleteChannel(ch.id, "CS2 Panel: left over from an earlier match");
-        this.log(mid, true, `Removed leftover "${ch.name}"`);
+        if (!this.protectedChannel(ch.id)) this.log(mid, false, "Check possible leftover channel " + ch.name + " (" + ch.id + ")");
       }
     });
   }
